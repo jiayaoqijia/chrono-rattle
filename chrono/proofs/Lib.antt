@@ -11,14 +11,12 @@ pub mod Calendar
 pub mod Dates
 pub mod Formats
 pub mod Parses
-pub mod Unique
 pub mod Rfc
 
 pub from Rattle.chrono.crate.proofs.Calendar use *
 pub from Rattle.chrono.crate.proofs.Dates use *
 pub from Rattle.chrono.crate.proofs.Formats use *
 pub from Rattle.chrono.crate.proofs.Parses use *
-pub from Rattle.chrono.crate.proofs.Unique use *
 pub from Rattle.chrono.crate.proofs.Rfc use *
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)

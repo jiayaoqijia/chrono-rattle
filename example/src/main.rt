@@ -19,11 +19,11 @@ pub fn next_week(date: NaiveDate) -> Option<NaiveDate>
     date.checked_add_days(Days::new(7))
 }
 
-/// The date written as `%Y-%m-%d` and read back. The contracts of `format` and `parse_from_str` say that the day
-/// read back is the day written, for every date of the range.
+/// The date written as `%Y-%m-%d` and read back. The contracts of `format` and `parse_from_str`, with the lemma
+/// `writes_every_date` of chrono, say that this always gives the same date, for every date of the range.
 #[total]
 pub fn read_back(date: NaiveDate) -> Option<NaiveDate>
-    ensures { (back : _) → result ≡ Some back → back ≡ date }
+    ensures { result ≡ Some date }
 {
     let Ok(text) = date.format("%Y-%m-%d") else { return None };
     match NaiveDate::parse_from_str(&text, "%Y-%m-%d") {

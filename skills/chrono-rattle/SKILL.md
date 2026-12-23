@@ -94,9 +94,10 @@ and `frac`.
 | `NaiveDate::parse_from_str(s, f)` | `.ensures.round_trip n : f.now ≡ ymd_format → Shows n ymd_format None None (Some s.now) → result ≡ Ok n` |
 
 `week_later` and `shift_is`, in `Rattle.chrono.specs.Lemmas`, say that a date a week later has the same day of the
-week, and that the day number of a shifted date is the sum. Copy the proofs of
+week, and that the day number of a shifted date is the sum. `writes_every_date` says that `format` with `%Y-%m-%d`
+always gives a text, so with the round trip of `parse_from_str` the date read back is `Some` of the date written. Copy the proofs of
 [`example/proofs/Lib.antt`](../../example/proofs/Lib.antt): `next_week` uses the first, and `read_back` puts
-`format` and `parse_from_str` together.
+`format`, `parse_from_str` and `writes_every_date` together, to prove `result ≡ Some date`.
 
 ## Check your work
 
