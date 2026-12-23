@@ -1,0 +1,573 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A date of the calendar, packed into one word as the crate packs it.
+
+use std::cmp::Ordering;
+
+use crate::datetime::NaiveDateTime;
+use crate::delta::TimeDelta;
+use crate::time::NaiveTime;
+use std::marker::Model;
+
+use crate::calendar;
+use crate::weekday::Weekday;
+
+ghost { from RattleIntegers.Integer use neg_ℤ };
+ghost { from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp };
+
+/// The ISO year and the week of a date. Week 1 is the week, from Monday to Sunday, with 4 January.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IsoWeek {
+    year: i32,
+    week: u32,
+}
+
+impl IsoWeek {
+    /// The ISO year, which differs from the year of the date in the first and last days of a year.
+    #[inline]
+    pub fn year(self) -> i32
+        ensures { result ≡ self.year }
+    {
+        self.year
+    }
+
+    /// The week, from 1 to 53.
+    #[inline]
+    pub fn week(self) -> u32
+        ensures { result ≡ self.week }
+    {
+        self.week
+    }
+
+    /// The week, from 0 to 52.
+    #[inline]
+    pub fn week0(self) -> u32
+        requires { 1 ≤ self.week }
+        ensures { result + 1 ≡ self.week }
+    {
+        self.week - 1
+    }
+}
+
+/// So many days, to add to a date or take from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Days(pub u64);
+
+impl Days {
+    #[inline]
+    pub fn new(num: u64) -> Days
+        ensures { result.field-0 ≡ num }
+    {
+        Days(num)
+    }
+}
+
+/// So many months, to add to a date or take from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Months(pub u32);
+
+impl Months {
+    #[inline]
+    pub fn new(num: u32) -> Months
+        ensures { result.field-0 ≡ num }
+    {
+        Months(num)
+    }
+
+    #[inline]
+    pub fn as_u32(self) -> u32
+        ensures { result ≡ self.field-0 }
+    {
+        self.0
+    }
+}
+
+/// A date of the proleptic Gregorian calendar, from 1 January -262143 to 31 December 262142. It is one word: the
+/// year plus 262144, then the day of the year in 9 bits, then 4 bits of flags, which say whether the year is a leap
+/// year and on which weekday it starts. A contract sees its days since 1 January -262399, and `specs.ymd`,
+/// `specs.YearOf`, `specs.MonthOf` and `specs.DayOf` say which date that is.
+#[derive(Clone, Copy)]
+pub struct NaiveDate {
+    yof: u32,
+
+    ghost is_known: { specs.Packed yof },
+}
+
+impl Model for NaiveDate {
+    ghost Value = { ℕ };
+    ghost NaiveDate = { λ yof. specs.days_of yof };
+}
+
+/// The flags of the year at that place.
+#[inline(always)]
+fn flags(place: u32) -> u32
+    requires { (1 ≤ place) × (place ≤ 524542) }
+    ensures { result ≡ specs.flags place }
+{
+    let start = (calendar::days_to(place) + 6) % 7;
+    let start = if start == 0 { 7 } else { start };
+    if calendar::is_leap(place) { start } else { start + 8 }
+}
+
+/// The month and the day of the so manieth day of a year, counted from 1.
+///
+/// The days of a year are counted from 1 March by the method of Neri and Schneider, "Euclidean affine functions and
+/// their application to calendar algorithms" (2023), so that a leap day is the last one.
+#[inline(always)]
+fn month_day(leap: bool, ordinal: u32) -> (u32, u32)
+    requires { (1 ≤ ordinal) × (ordinal ≤ specs.year_length leap) }
+    ensures { (1 ≤ result.0) × (result.0 ≤ 12) × (1 ≤ result.1) × (result.1 ≤ specs.month_length leap result.0) }
+    ensures before { specs.before_month leap result.0 + (result.1 - 1) ≡ ordinal - 1 }
+{
+    let i = ordinal - 1;
+    let late = 59 + leap as u32;
+    if i >= late {
+        let parts = 2_141 * (i - late) + 197_913;
+        (parts / 65_536, parts % 65_536 / 2_141 + 1)
+    } else {
+        let parts = 2_141 * (i + 306) + 197_913;
+        (parts / 65_536 - 12, parts % 65_536 / 2_141 + 1)
+    }
+}
+
+impl NaiveDate {
+    /// 1 January -262143
+    pub const MIN: NaiveDate = NaiveDate { yof: 8_218 };
+
+    /// 31 December 262142
+    pub const MAX: NaiveDate = NaiveDate { yof: 4_294_956_766 };
+
+    /// The day of the year at that place, counted from 1.
+    #[inline(always)]
+    fn at(place: u32, ordinal: u32) -> NaiveDate
+        requires { (257 ≤ place) × (place ≤ 524542) × (1 ≤ ordinal) × (ordinal ≤ specs.year_length (specs.is_leap place)) }
+        ensures { result ≡ specs.days_in_years (place - 1) + (ordinal - 1) }
+    {
+        NaiveDate { yof: (place - 256) * 8_192 + ordinal * 16 + flags(place) }
+    }
+
+    /// The place of the year.
+    #[inline(always)]
+    fn place(self) -> u32
+        ensures { (257 ≤ result) × (result ≤ 524542) }
+        ensures ordinal {
+            (o : ℕ) × (1 ≤ o) × (o ≤ specs.year_length (specs.is_leap result))
+            × (specs.days_in_years (result - 1) + (o - 1) ≡ self)
+        }
+    {
+        (self.yof >> 13) + 256
+    }
+
+    /// The date with that day number, which has to be one of the crate.
+    #[inline]
+    fn from_days(days: u32) -> NaiveDate
+        requires { specs.InRange days }
+        ensures { result ≡ days }
+    {
+        let (place, month, day) = calendar::civil(days);
+        let ordinal = calendar::before_month(calendar::is_leap(place), month as u8) as u32 + day;
+        NaiveDate::at(place, ordinal)
+    }
+
+    /// The days since 1 January -262399.
+    #[inline(always)]
+    pub(crate) fn days(self) -> u32
+        ensures { result ≡ self }
+        ensures range { specs.InRange result }
+    {
+        calendar::days_to((self.yof >> 13) + 256) + ((self.yof % 8_192) >> 4) - 1
+    }
+
+    /// The date, if the year is from -262143 to 262142 and its month has that day.
+    #[inline]
+    pub fn from_ymd_opt(year: i32, month: u32, day: u32) -> Option<NaiveDate>
+        ensures { result ≡ specs.ymd year month day }
+    {
+        if year < -262_143 || year > 262_142 || month == 0 || month > 12 || day == 0 {
+            return None;
+        }
+        let place = calendar::place(year);
+        let leap = calendar::is_leap(place);
+        if day > calendar::month_length(leap, month as u8) as u32 {
+            return None;
+        }
+        Some(NaiveDate::at(place, calendar::before_month(leap, month as u8) as u32 + day))
+    }
+
+    /// The so manieth day of the year, counted from 1, if there is one.
+    #[inline]
+    pub fn from_yo_opt(year: i32, ordinal: u32) -> Option<NaiveDate>
+        ensures { result ≡ specs.yo year ordinal }
+    {
+        if year < -262_143 || year > 262_142 || ordinal == 0 {
+            return None;
+        }
+        let place = calendar::place(year);
+        let length = if calendar::is_leap(place) { 366 } else { 365 };
+        if ordinal > length {
+            return None;
+        }
+        Some(NaiveDate::at(place, ordinal))
+    }
+
+    /// The year.
+    #[inline]
+    pub fn year(self) -> i32
+        ensures { specs.YearOf self result }
+    {
+        calendar::year_at(self.place())
+    }
+
+    /// The day of the year, from 1.
+    #[inline]
+    pub fn ordinal(self) -> u32
+        ensures { specs.OrdinalOf self result }
+    {
+        (self.yof % 8_192) >> 4
+    }
+
+    /// The day of the year, from 0.
+    #[inline]
+    pub fn ordinal0(self) -> u32
+        ensures { (o : ℕ) × specs.OrdinalOf self o × (result + 1 ≡ o) }
+    {
+        self.ordinal() - 1
+    }
+
+    /// Whether the year is a leap year.
+    #[inline]
+    pub fn leap_year(self) -> bool
+        ensures { (y : ℤ) × specs.YearOf self y × (result ≡ specs.is_leap_year y) }
+    {
+        self.yof % 16 < 8
+    }
+
+    /// The month and the day.
+    #[inline(always)]
+    fn md(self) -> (u32, u32)
+        ensures { (y : ℤ) × specs.IsCalendarDate y result.0 result.1 self }
+    {
+        month_day(self.yof % 16 < 8, (self.yof % 8_192) >> 4)
+    }
+
+    /// The month, from 1.
+    #[inline]
+    pub fn month(self) -> u32
+        ensures { specs.MonthOf self result }
+        ensures range { (1 ≤ result) × (result ≤ 12) }
+    {
+        self.md().0
+    }
+
+    /// The month, from 0.
+    #[inline]
+    pub fn month0(self) -> u32
+        ensures { specs.MonthOf self (result + 1) }
+    {
+        self.md().0 - 1
+    }
+
+    /// The day of the month, from 1.
+    #[inline]
+    pub fn day(self) -> u32
+        ensures { specs.DayOf self result }
+        ensures range { (1 ≤ result) × (result ≤ 31) }
+    {
+        self.md().1
+    }
+
+    /// The day of the month, from 0.
+    #[inline]
+    pub fn day0(self) -> u32
+        ensures { specs.DayOf self (result + 1) }
+    {
+        self.md().1 - 1
+    }
+
+    /// The ISO year and week.
+    #[inline]
+    pub fn iso_week(self) -> IsoWeek
+        ensures { specs.IsoWeekOf self result.year result.week }
+    {
+        let place = (self.yof >> 13) + 256;
+        let start = calendar::days_to(place);
+        let day = start + ((self.yof % 8_192) >> 4) - 1;
+        let first = start + 3 - (start + 3) % 7;
+        if day < first {
+            let before = calendar::days_to(place - 1);
+            let first = before + 3 - (before + 3) % 7;
+            return IsoWeek { year: place as i32 - 262_401, week: (day - first) / 7 + 1 };
+        }
+        let end = start + if self.yof % 16 < 8 { 366 } else { 365 };
+        if day >= end + 3 - (end + 3) % 7 {
+            return IsoWeek { year: place as i32 - 262_399, week: 1 };
+        }
+        IsoWeek { year: place as i32 - 262_400, week: (day - first) / 7 + 1 }
+    }
+
+    /// The day of that ISO week, if there is one.
+    #[inline]
+    pub fn from_isoywd_opt(year: i32, week: u32, weekday: Weekday) -> Option<NaiveDate>
+        ensures { result ≡ specs.isoywd year week (specs.from_monday weekday) }
+    {
+        if year < -262_144 || year > 262_143 || week == 0 {
+            return None;
+        }
+        let place = (year + 262_400) as u32;
+        let start = calendar::days_to_any(place);
+        let first = start + 3 - (start + 3) % 7;
+        let next = calendar::days_to_any(place + 1);
+        let weeks = (next + 3 - (next + 3) % 7 - first) / 7;
+        if week > weeks {
+            return None;
+        }
+        let day = first + (week - 1) * 7 + weekday.num_days_from_monday();
+        if day < 93_502 || day > 191_585_030 {
+            return None;
+        }
+        Some(NaiveDate::from_days(day))
+    }
+
+    /// So many months later, or earlier for fewer than 0, with the day made the last of the month if the month is
+    /// shorter.
+    #[inline]
+    fn add_months(self, months: i64) -> Option<NaiveDate>
+        requires { (neg_ℤ (pos 4294967296) ≤ℤ months) × (months ≤ℤ pos 4294967296) }
+        ensures { specs.AddsMonths self months result }
+    {
+        let place = (self.yof >> 13) + 256;
+        let leap = self.yof % 16 < 8;
+        let (month, day) = month_day(leap, (self.yof % 8_192) >> 4);
+        let target = (place * 12 + month - 1) as i64 + months;
+        if target < 3_084 || target > 6_294_515 {
+            return None;
+        }
+        let place = (target / 12) as u32;
+        let month = (target % 12) as u32 + 1;
+        let leap = calendar::is_leap(place);
+        let length = calendar::month_length(leap, month as u8) as u32;
+        let day = if day > length { length } else { day };
+        Some(NaiveDate::at(place, calendar::before_month(leap, month as u8) as u32 + day))
+    }
+
+    /// So many months later, with the day made the last of the month if the month is shorter, if it is one of the
+    /// crate.
+    #[inline]
+    pub fn checked_add_months(self, months: Months) -> Option<NaiveDate>
+        ensures { specs.AddsMonths self (pos months.field-0) result }
+    {
+        self.add_months(months.0 as i64)
+    }
+
+    /// So many months earlier, with the day made the last of the month if the month is shorter, if it is one of the
+    /// crate.
+    #[inline]
+    pub fn checked_sub_months(self, months: Months) -> Option<NaiveDate>
+        ensures { specs.AddsMonths self (neg_ℤ (pos months.field-0)) result }
+    {
+        self.add_months(-(months.0 as i64))
+    }
+
+    /// The day of the week.
+    #[inline]
+    pub fn weekday(self) -> Weekday
+        ensures { specs.from_monday result ≡ specs.weekday_of self }
+    {
+        Weekday::from_days_after_monday((((self.yof % 8_192) >> 4) + self.yof % 8) % 7)
+    }
+
+    /// The days since 31 December 1 BC, so that 1 January 1 is 1.
+    #[inline]
+    pub fn num_days_from_ce(self) -> i32
+        ensures { result ≡ pos self -ℤ pos specs.ce_base }
+    {
+        self.days() as i32 - 95_839_631
+    }
+
+    /// The days since 1 January 1970.
+    #[inline]
+    pub fn to_epoch_days(self) -> i32
+        ensures { result ≡ pos self -ℤ pos specs.epoch_day }
+    {
+        self.days() as i32 - 96_558_794
+    }
+
+    /// The date of `num_days_from_ce`, if it is one of the crate.
+    #[inline]
+    pub fn from_num_days_from_ce_opt(days: i32) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift specs.ce_base days }
+    {
+        if days < 93_502 - 95_839_631 || days > 191_585_030 - 95_839_631 {
+            return None;
+        }
+        Some(NaiveDate::from_days((days + 95_839_631) as u32))
+    }
+
+    /// The date of `to_epoch_days`, if it is one of the crate.
+    #[inline]
+    pub fn from_epoch_days(days: i32) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift specs.epoch_day days }
+    {
+        if days < 93_502 - 96_558_794 || days > 191_585_030 - 96_558_794 {
+            return None;
+        }
+        Some(NaiveDate::from_days((days + 96_558_794) as u32))
+    }
+
+    /// The day after, unless this is the last.
+    #[inline]
+    pub fn succ_opt(self) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self (pos 1) }
+    {
+        self.add_days(1)
+    }
+
+    /// The day before, unless this is the first.
+    #[inline]
+    pub fn pred_opt(self) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self (pos 0 -ℤ pos 1) }
+    {
+        self.add_days(-1)
+    }
+
+    /// The day so many days later, or earlier for fewer than 0, if it is one of the crate. Within the year only the
+    /// day of the year changes, as in the crate.
+    #[inline]
+    /// The span from the other date to this one.
+    #[inline]
+    pub fn signed_duration_since(self, rhs: NaiveDate) -> TimeDelta
+        ensures { result ≡ (pos self -ℤ pos rhs) *ℤ pos 86400000000000 }
+    {
+        let days = self.days() as i64 - rhs.days() as i64;
+        TimeDelta::from_parts(days * 86_400, 0)
+    }
+
+    /// The date so many whole days of the span later, rounded toward 0, if it is in the range.
+    #[inline]
+    pub fn checked_add_signed(self, rhs: TimeDelta) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self (specs.tdiv rhs 86400000000000) }
+    {
+        self.add_days(rhs.num_days())
+    }
+
+    /// The date so many whole days of the span earlier, rounded toward 0, if it is in the range.
+    #[inline]
+    pub fn checked_sub_signed(self, rhs: TimeDelta) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self (specs.tdiv (neg_ℤ rhs) 86400000000000) }
+    {
+        self.add_days(rhs.negate().num_days())
+    }
+
+    /// The date with the time.
+    #[inline]
+    pub fn and_time(self, time: NaiveTime) -> NaiveDateTime
+        ensures { (result.date ≡ self) × (result.time ≡ time) }
+    {
+        NaiveDateTime::new(self, time)
+    }
+
+    /// The date with the time, if it makes one.
+    #[inline]
+    pub fn and_hms_opt(self, hour: u32, min: u32, sec: u32) -> Option<NaiveDateTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.hms_ok hour min sec 0 ≡ true) × (t.date ≡ self) × (t.time.secs ≡ hour * 3600 + min * 60 + sec)
+                  × (t.time.frac ≡ 0)
+              | None ↦ specs.hms_ok hour min sec 0 ≡ false
+            ]
+        }
+    {
+        let Some(time) = NaiveTime::from_hms_opt(hour, min, sec) else { return None };
+        Some(NaiveDateTime::new(self, time))
+    }
+
+    /// The date with the time to the nanosecond, if it makes one.
+    #[inline]
+    pub fn and_hms_nano_opt(self, hour: u32, min: u32, sec: u32, nano: u32) -> Option<NaiveDateTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.hms_ok hour min sec nano ≡ true) × (t.date ≡ self) × (t.time.secs ≡ hour * 3600 + min * 60 + sec)
+                  × (t.time.frac ≡ nano)
+              | None ↦ specs.hms_ok hour min sec nano ≡ false
+            ]
+        }
+    {
+        let Some(time) = NaiveTime::from_hms_nano_opt(hour, min, sec, nano) else { return None };
+        Some(NaiveDateTime::new(self, time))
+    }
+
+    pub(crate) fn add_days(self, days: i64) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self days }
+    {
+        let ordinal = (self.yof % 8_192) >> 4;
+        if days < -191_585_031 || days > 191_585_031 {
+            return None;
+        }
+        let length: i64 = if self.yof % 16 < 8 { 366 } else { 365 };
+        let moved = ordinal as i64 + days;
+        if moved >= 1 && moved <= length {
+            return Some(NaiveDate { yof: self.yof - ordinal * 16 + moved as u32 * 16 });
+        }
+        let target = self.days() as i64 + days;
+        if target < 93_502 || target > 191_585_030 {
+            return None;
+        }
+        Some(NaiveDate::from_days(target as u32))
+    }
+
+    /// The day so many days later, if it is one of the crate.
+    #[inline]
+    pub fn checked_add_days(self, days: Days) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self (pos days.field-0) }
+    {
+        if days.0 > 191_585_031 {
+            return None;
+        }
+        self.add_days(days.0 as i64)
+    }
+
+    /// The day so many days earlier, if it is one of the crate.
+    #[inline]
+    pub fn checked_sub_days(self, days: Days) -> Option<NaiveDate>
+        ensures { result ≡ specs.shift self (pos 0 -ℤ pos days.field-0) }
+    {
+        // The word is read first, so that the proof knows that the date is one of the crate.
+        let _word = self.yof;
+        if days.0 > 191_585_031 {
+            return None;
+        }
+        self.add_days(-(days.0 as i64))
+    }
+}
+
+/// Dates are equal when they are the same day.
+impl PartialEq for NaiveDate {
+    ghost eq = { λ a b. is_eq (nat_cmp a b) };
+
+    #[inline]
+    fn eq(&self, other: &NaiveDate) -> bool {
+        self.yof == other.yof
+    }
+}
+
+impl Eq for NaiveDate {}
+
+/// The earlier date is the smaller. As in the crate, the packed words are compared.
+impl PartialOrd for NaiveDate {
+    ghost partial_cmp = { λ a b. Some (nat_cmp a b) };
+
+    #[inline]
+    fn partial_cmp(&self, other: &NaiveDate) -> Option<Ordering> {
+        Some(self.yof.cmp(&other.yof))
+    }
+}
+
+impl Ord for NaiveDate {
+    ghost cmp = { λ a b. nat_cmp a b };
+
+    #[inline]
+    fn cmp(&self, other: &NaiveDate) -> Ordering {
+        self.yof.cmp(&other.yof)
+    }
+}

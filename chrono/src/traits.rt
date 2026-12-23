@@ -1,0 +1,232 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! `Datelike` and `Timelike`, the crate's traits for the parts of a date and of a time of day, for the types with no
+//! offset. Each method says what the type's own method says, over the day or the time that the trait's ghost names.
+
+use crate::date::{IsoWeek, NaiveDate};
+use crate::datetime::NaiveDateTime;
+use crate::time::NaiveTime;
+use crate::weekday::Weekday;
+
+/// The parts of a date.
+pub trait Datelike {
+    ghost day_of: { Self → ℕ };
+
+    /// The year, from -262143 to 262142.
+    fn year(&self) -> i32
+        ensures { specs.YearOf (day_of self.now) result };
+
+    /// The month, from 1 to 12.
+    fn month(&self) -> u32
+        ensures { specs.MonthOf (day_of self.now) result };
+
+    /// The month, from 0 to 11.
+    fn month0(&self) -> u32
+        ensures { specs.MonthOf (day_of self.now) (result + 1) };
+
+    /// The day of the month, from 1.
+    fn day(&self) -> u32
+        ensures { specs.DayOf (day_of self.now) result };
+
+    /// The day of the month, from 0.
+    fn day0(&self) -> u32
+        ensures { specs.DayOf (day_of self.now) (result + 1) };
+
+    /// The day of the year, from 1.
+    fn ordinal(&self) -> u32
+        ensures { specs.OrdinalOf (day_of self.now) result };
+
+    /// The day of the year, from 0.
+    fn ordinal0(&self) -> u32
+        ensures { (o : ℕ) × specs.OrdinalOf (day_of self.now) o × (result + 1 ≡ o) };
+
+    /// The day of the week.
+    fn weekday(&self) -> Weekday
+        ensures { specs.from_monday result ≡ specs.weekday_of (day_of self.now) };
+
+    /// The ISO 8601 year and week.
+    fn iso_week(&self) -> IsoWeek
+        ensures { specs.IsoWeekOf (day_of self.now) result.year result.week };
+}
+
+/// The parts of a time of day.
+pub trait Timelike {
+    ghost time_of: { Self → types.time-NaiveTime };
+
+    /// The hour, from 0 to 23.
+    fn hour(&self) -> u32
+        ensures { (result ≡ (time_of self.now).secs / 3600) × (result < 24) };
+
+    /// The minute, from 0 to 59.
+    fn minute(&self) -> u32
+        ensures { (result ≡ (time_of self.now).secs / 60 % 60) × (result < 60) };
+
+    /// The second, from 0 to 59; a leap second is the second 59 with 10^9 nanoseconds or more.
+    fn second(&self) -> u32
+        ensures { (result ≡ (time_of self.now).secs % 60) × (result < 60) };
+
+    /// The nanoseconds after the second, up to 1,999,999,999 in a leap second.
+    fn nanosecond(&self) -> u32
+        ensures { (result ≡ (time_of self.now).frac) × (result < 2000000000) };
+
+    /// The seconds since midnight.
+    fn num_seconds_from_midnight(&self) -> u32
+        ensures { (result ≡ (time_of self.now).secs) × (result < 86400) };
+}
+
+impl Datelike for NaiveDate {
+    ghost day_of = { λ d. d };
+
+    #[inline]
+    fn year(&self) -> i32 {
+        NaiveDate::year(*self)
+    }
+
+    #[inline]
+    fn month(&self) -> u32 {
+        NaiveDate::month(*self)
+    }
+
+    #[inline]
+    fn month0(&self) -> u32 {
+        NaiveDate::month0(*self)
+    }
+
+    #[inline]
+    fn day(&self) -> u32 {
+        NaiveDate::day(*self)
+    }
+
+    #[inline]
+    fn day0(&self) -> u32 {
+        NaiveDate::day0(*self)
+    }
+
+    #[inline]
+    fn ordinal(&self) -> u32 {
+        NaiveDate::ordinal(*self)
+    }
+
+    #[inline]
+    fn ordinal0(&self) -> u32 {
+        NaiveDate::ordinal0(*self)
+    }
+
+    #[inline]
+    fn weekday(&self) -> Weekday {
+        NaiveDate::weekday(*self)
+    }
+
+    #[inline]
+    fn iso_week(&self) -> IsoWeek {
+        NaiveDate::iso_week(*self)
+    }
+}
+
+impl Datelike for NaiveDateTime {
+    ghost day_of = { λ dt. dt.date };
+
+    #[inline]
+    fn year(&self) -> i32 {
+        NaiveDate::year(self.date())
+    }
+
+    #[inline]
+    fn month(&self) -> u32 {
+        NaiveDate::month(self.date())
+    }
+
+    #[inline]
+    fn month0(&self) -> u32 {
+        NaiveDate::month0(self.date())
+    }
+
+    #[inline]
+    fn day(&self) -> u32 {
+        NaiveDate::day(self.date())
+    }
+
+    #[inline]
+    fn day0(&self) -> u32 {
+        NaiveDate::day0(self.date())
+    }
+
+    #[inline]
+    fn ordinal(&self) -> u32 {
+        NaiveDate::ordinal(self.date())
+    }
+
+    #[inline]
+    fn ordinal0(&self) -> u32 {
+        NaiveDate::ordinal0(self.date())
+    }
+
+    #[inline]
+    fn weekday(&self) -> Weekday {
+        NaiveDate::weekday(self.date())
+    }
+
+    #[inline]
+    fn iso_week(&self) -> IsoWeek {
+        NaiveDate::iso_week(self.date())
+    }
+}
+
+impl Timelike for NaiveTime {
+    ghost time_of = { λ t. t };
+
+    #[inline]
+    fn hour(&self) -> u32 {
+        NaiveTime::hour(*self)
+    }
+
+    #[inline]
+    fn minute(&self) -> u32 {
+        NaiveTime::minute(*self)
+    }
+
+    #[inline]
+    fn second(&self) -> u32 {
+        NaiveTime::second(*self)
+    }
+
+    #[inline]
+    fn nanosecond(&self) -> u32 {
+        NaiveTime::nanosecond(*self)
+    }
+
+    #[inline]
+    fn num_seconds_from_midnight(&self) -> u32 {
+        NaiveTime::num_seconds_from_midnight(*self)
+    }
+}
+
+impl Timelike for NaiveDateTime {
+    ghost time_of = { λ dt. dt.time };
+
+    #[inline]
+    fn hour(&self) -> u32 {
+        NaiveTime::hour(self.time())
+    }
+
+    #[inline]
+    fn minute(&self) -> u32 {
+        NaiveTime::minute(self.time())
+    }
+
+    #[inline]
+    fn second(&self) -> u32 {
+        NaiveTime::second(self.time())
+    }
+
+    #[inline]
+    fn nanosecond(&self) -> u32 {
+        NaiveTime::nanosecond(self.time())
+    }
+
+    #[inline]
+    fn num_seconds_from_midnight(&self) -> u32 {
+        NaiveTime::num_seconds_from_midnight(self.time())
+    }
+}

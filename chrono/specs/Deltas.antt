@@ -1,0 +1,29 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A `TimeDelta` is a number of nanoseconds, of at most `i64::MAX` milliseconds either way.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌<◌
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, magnitude, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from std.Bool use Bool, cond, ◌&&◌
+from std.Path use ◌≡◌
+
+-- `i64::MAX` milliseconds
+abbrev pub max_nanos : ℕ
+max_nanos = 9223372036854775807000000
+
+abbrev pub InDelta : ℤ → Type 0
+InDelta n = (neg_ℤ (pos max_nanos) ≤ℤ n) × (n ≤ℤ pos max_nanos)
+
+-- The span, if a `TimeDelta` holds it
+abbrev pub in_delta : ℤ → Option ℤ
+in_delta n = cond (leb_ℤ (neg_ℤ (pos max_nanos)) n && leb_ℤ n (pos max_nanos)) (Some n) None
+
+-- The quotient, rounded toward 0, as Rust divides integers
+abbrev pub tdiv : ℤ → ℕ → ℤ
+tdiv n k = cond (ltb_ℤ n (pos 0)) (neg_ℤ (pos (magnitude n / k))) (pos (magnitude n / k))
+
+-- The number, if an `i64` holds it
+abbrev pub in_i64 : ℤ → Option ℤ
+in_i64 n = cond (leb_ℤ (neg_ℤ (pos 9223372036854775808)) n && leb_ℤ n (pos 9223372036854775807)) (Some n) None

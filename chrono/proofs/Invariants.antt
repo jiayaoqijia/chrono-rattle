@@ -1,0 +1,122 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use pos, ⊤, ◌≤ℤ◌
+from std.Path use ◌≡◌
+from Rattle.chrono.crate.given use
+    format-put_fill-given, format-put_fixed-given, format-width-given, format-write-given, parse-has_suffix-given,
+    parse-literal_end-given, parse-named-given, parse-nanosecond-given, parse-number-given, parse-is_format-given, parse-parse-given,
+    parse-same-given, parse-skip_colons-given, parse-skip_space-given, parse-space_end-given
+from Rattle.chrono.specs use Digits, NoDigit, Starts, fill, fixed, formatted, prepend, value_from, width_of
+from native.List use drop, get_or, take
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.List use ◌++◌
+from RattleGenerated.Prelude use length
+
+abbrev pub format-put_fixed {𝓁} : format-put_fixed-given {𝓁, _}
+format-put_fixed = record {
+  loop-k = λ now. (now.out.old ++ fixed now.k now.n ≡ now.args.out.old ++ fixed now.args.width now.n) × (now.k < 20);
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub format-put_fill {𝓁} : format-put_fill-given {𝓁, _}
+format-put_fill = record {
+  loop-k = λ now. (now.out.old ++ fill now.k now.byte ≡ now.args.out.old ++ fill now.args.count now.byte) × (now.byte < 128);
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub format-width {𝓁} : format-width-given {𝓁, _}
+format-width = record {
+  loop-k = λ now. (width_of 19 now.n ≡ width_of now.k now.n) × (now.k ≤ 19);
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub format-write {𝓁} : format-write-given {𝓁, _}
+format-write = record {
+  loop-j = λ now.
+    (formatted now.fmt.now now.date now.time now.zone
+      ≡ prepend (now.out ++ take now.j now.rest.now) (formatted (drop now.j now.rest.now) now.date now.time now.zone))
+    × (now.j ≤ length now.rest.now);
+  loop-j-measure = λ now. 2 * length now.rest.now - now.j;
+}
+
+abbrev pub parse-skip_space {𝓁} : parse-skip_space-given {𝓁, _}
+parse-skip_space = record {
+  loop-i = λ now.
+    ((33 ≤ get_or now.s.now now.args.i 256) → (get_or now.s.now now.args.i 256 < 128) → now.i ≡ now.args.i)
+    × (get_or now.s.now now.args.i 256 ≡ 32 → (33 ≤ get_or now.s.now (now.args.i + 1) 256)
+       → (get_or now.s.now (now.args.i + 1) 256 < 128) → (now.i ≡ now.args.i) ⊎ (now.i ≡ now.args.i + 1));
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub parse-skip_colons {𝓁} : parse-skip_colons-given {𝓁, _}
+parse-skip_colons = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub parse-space_end {𝓁} : parse-space_end-given {𝓁, _}
+parse-space_end = record {
+  loop-j = λ now. (now.args.j ≤ now.j) × (now.j ≤ length now.f.now);
+  loop-j-measure = λ now. length now.f - now.j;
+}
+
+abbrev pub parse-literal_end {𝓁} : parse-literal_end-given {𝓁, _}
+parse-literal_end = record {
+  loop-j = λ now. (now.args.j ≤ now.j) × (now.j ≤ length now.f.now);
+  loop-j-measure = λ now. length now.f - now.j;
+}
+
+abbrev pub parse-same {𝓁} : parse-same-given {𝓁, _}
+parse-same = record {
+  loop-k = λ now. (now.i + now.n ≤ length now.s.now) × (now.start + now.n ≤ length now.f.now);
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub parse-number {𝓁} : parse-number-given {𝓁, _}
+parse-number = record {
+  loop-k = λ now. (now.i ≤ length now.s.now) × (now.k ≤ length now.s.now - now.i) × (now.n ≤ 9223372036854775807) × (now.min ≤ now.max)
+    × ((ds : List ℕ) → Starts now.s.now now.i ds → Digits ds → (now.min ≤ length ds) → (length ds ≤ now.max)
+       → (value_from 0 ds < 1000000000000000000) → (length ds ≡ now.max) ⊎ NoDigit now.s.now (now.i + length ds)
+       → (now.k ≤ length ds) × (now.n ≡ value_from 0 (take now.k ds)));
+  loop-k-measure = λ now. length now.s - now.i - now.k;
+}
+
+abbrev pub parse-nanosecond {𝓁} : parse-nanosecond-given {𝓁, _}
+parse-nanosecond = record {
+  loop-j = λ now.
+    (ds : List ℕ) → Starts now.s.now now.i ds → Digits ds → (1 ≤ length ds) → (length ds ≤ 9)
+    → (value_from 0 ds * 10 ^ (9 - length ds) < 1000000000) → NoDigit now.s.now (now.i + length ds)
+    → (now.j ≡ now.i + length ds) × (now.v ≡ value_from 0 ds * 10 ^ (9 - length ds));
+  loop-j-measure = λ now. length now.s - now.j;
+}
+
+abbrev pub parse-has_suffix {𝓁} : parse-has_suffix-given {𝓁, _}
+parse-has_suffix = record {
+  loop-k = λ now. (now.i + length now.suffix.now ≤ length now.s.now);
+  loop-k-measure = λ now. length now.suffix - now.k;
+}
+
+abbrev pub parse-named {𝓁} : parse-named-given {𝓁, _}
+parse-named = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.s - now.j;
+}
+
+abbrev pub parse-parse {𝓁} : parse-parse-given {𝓁, _}
+parse-parse = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.f + 5 - now.j;
+}
+
+abbrev pub parse-is_format {𝓁} : parse-is_format-given {𝓁, _}
+parse-is_format = record {
+  loop-k = λ now. length now.f.now ≡ length now.want.now;
+  loop-k-measure = λ now. length now.f - now.k;
+}

@@ -1,0 +1,55 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From dates to days and back.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Calendar ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chrono.crate.needs use
+    calendar-civil-returns-clause-number-goal, calendar-days_to_any-returns-goal, calendar-days_to_any-returns-clause-small-goal, calendar-civil-returns-goal, calendar-days_to-returns-goal,
+    calendar-number-returns-clause-small-goal, calendar-ordinal_number-returns-clause-small-goal
+from Rattle.chrono.specs.Laws.Calendar use civil_is, date_below, within, year_end, year_length_is, years_are
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub calendar-days_to-returns {𝓁} : calendar-days_to-returns-goal {𝓁}
+calendar-days_to-returns known = let is = years_are (known.args.place - 1) in omega
+
+pub calendar-number-returns-clause-small {𝓁} : calendar-number-returns-clause-small-goal {𝓁}
+calendar-number-returns-clause-small known =
+    let below = date_below known.args.place known.args.month known.args.day known.requires in grind
+
+pub calendar-ordinal_number-returns-clause-small {𝓁} : calendar-ordinal_number-returns-clause-small-goal {𝓁}
+calendar-ordinal_number-returns-clause-small known =
+    let year = year_end known.args.place known.requires.0 in
+    let most = within known.args.place known.requires.1 in
+    let length = year_length_is (Rattle.chrono.specs.Calendar.is_leap known.args.place) in
+      omega
+
+pub calendar-civil-returns {𝓁} : calendar-civil-returns-goal {𝓁}
+calendar-civil-returns known =
+    let it = civil_is known.args.days known.quarters.result known.century.result known.quarters-2.result
+      known.year.result known.day.result known.parts.result known.year-2.result known.requires known.quarters.is
+      known.century.is known.quarters-2.is known.year.is known.day.is known.parts.is known.year-2.is in
+    elim known.if-day-ge306.branch [
+      | inl way ↦ rw way.value-is (it.0 way.if-day-ge306.is).0
+      | inr way ↦ rw way.value-is (it.1 way.if-day-ge306.is).0
+    ]
+
+pub calendar-civil-returns-clause-number {𝓁} : calendar-civil-returns-clause-number-goal {𝓁}
+calendar-civil-returns-clause-number known =
+    let it = civil_is known.args.days known.quarters.result known.century.result known.quarters-2.result
+      known.year.result known.day.result known.parts.result known.year-2.result known.requires known.quarters.is
+      known.century.is known.quarters-2.is known.year.is known.day.is known.parts.is known.year-2.is in
+    elim known.if-day-ge306.branch [
+      | inl way ↦ rw way.value-is (it.0 way.if-day-ge306.is).1
+      | inr way ↦ rw way.value-is (it.1 way.if-day-ge306.is).1
+    ]
+
+pub calendar-days_to_any-returns {𝓁} : calendar-days_to_any-returns-goal {𝓁}
+calendar-days_to_any-returns known = let is = years_are (known.args.place - 1) in omega
+
+pub calendar-days_to_any-returns-clause-small {𝓁} : calendar-days_to_any-returns-clause-small-goal {𝓁}
+calendar-days_to_any-returns-clause-small known = omega

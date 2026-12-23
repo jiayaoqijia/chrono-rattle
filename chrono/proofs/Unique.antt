@@ -1,0 +1,199 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A day has one year, one month and one day of the month: the parts that `DateOf` names make the day again.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chrono.specs use
+    DateOf, IsDate, IsYear, before_month, year_ok, day_number, days_in_years, is_leap, month_length, month_lengths, place, sum,
+    year_length, ymd, digits2, formatted, hour_of, minute_of, second_of, two, ymd_format, ymd_hms_format,
+    ymd_hms_text, ymd_text
+from Rattle.chrono.types use format-Day as Day, time-NaiveTime as NaiveTime
+from RattleGenerated.Prelude use None, Some, ℤ
+from RattleIntegers.Proofs.Integer use integers
+from native.List use get_or, length, take
+from native.Bool use eqb, leb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sums of month lengths
+
+pub sum_take_next : (xs : List ℕ) (k : ℕ) → k < length xs → sum (take (suc k) xs) ≡ sum (take k xs) + get_or xs k 0
+sum_take_next [] k lt = absurd (omega lt)
+sum_take_next (x ∷ xs) zero lt = omega
+sum_take_next (x ∷ xs) (suc k) lt = let ih = sum_take_next xs k (omega lt) in omega ih
+
+pub sum_take_le : (xs : List ℕ) (a b : ℕ) → a ≤ b → sum (take a xs) ≤ sum (take b xs)
+sum_take_le xs zero b le = omega
+sum_take_le [] (suc a) b le = omega
+sum_take_le (x ∷ xs) (suc a) zero le = absurd (omega le)
+sum_take_le (x ∷ xs) (suc a) (suc b) le = let ih = sum_take_le xs a b (omega le) in omega ih
+
+pub sum_take_all : (xs : List ℕ) (a : ℕ) → sum (take a xs) ≤ sum xs
+sum_take_all xs zero = omega
+sum_take_all [] (suc a) = omega
+sum_take_all (x ∷ xs) (suc a) = let ih = sum_take_all xs a in omega ih
+
+-- The month and those before it
+pub through_month : (leap : Bool) (m : ℕ) → 1 ≤ m → m ≤ 12
+    → before_month leap m + month_length leap m ≡ sum (take m (month_lengths leap))
+through_month leap m lo hi =
+    let e : suc (m - 1) ≡ m = omega in
+    let n = sum_take_next (month_lengths leap) (m - 1) (omega hi) in
+    sym (subst (λ k. sum (take k (month_lengths leap)) ≡ sum (take (m - 1) (month_lengths leap)) + get_or (month_lengths leap) (m - 1) 0) e n)
+
+-- A day of a month is in its year.
+pub within : (leap : Bool) (m d : ℕ) → (1 ≤ m) × (m ≤ 12) → (1 ≤ d) × (d ≤ month_length leap m)
+    → before_month leap m + (d - 1) < year_length leap
+within leap m d mm dm =
+    let t = through_month leap m mm.0 mm.1 in
+    let a = sum_take_all (month_lengths leap) m in
+    omega (t, a, dm.0, dm.1)
+
+-- Two days of the same year that are the same day are in the same month.
+pub month_unique : (leap : Bool) (m m2 d d2 : ℕ) → (1 ≤ m) × (m ≤ 12) → (1 ≤ m2) × (m2 ≤ 12)
+    → (1 ≤ d) × (d ≤ month_length leap m) → (1 ≤ d2) × (d2 ≤ month_length leap m2)
+    → before_month leap m + (d - 1) ≡ before_month leap m2 + (d2 - 1) → m ≡ m2
+month_unique leap m m2 d d2 mm mm2 dm dm2 e =
+    let cases : (m < m2) ⊎ (m ≡ m2) ⊎ (m2 < m) = omega in
+    elim cases [
+      | inl lt ↦
+          let t = through_month leap m mm.0 mm.1 in
+          let le = sum_take_le (month_lengths leap) m (m2 - 1) (omega lt) in
+          let b2 : before_month leap m2 ≡ sum (take (m2 - 1) (month_lengths leap)) = refl in
+          absurd (omega (t, le, b2, dm.1, e))
+      | inr rest ↦ elim rest [
+          | inl same ↦ same
+          | inr gt ↦
+              let t = through_month leap m2 mm2.0 mm2.1 in
+              let le = sum_take_le (month_lengths leap) m2 (m - 1) (omega gt) in
+              let b1 : before_month leap m ≡ sum (take (m - 1) (month_lengths leap)) = refl in
+              absurd (omega (t, le, b1, dm2.1, e))
+        ]
+    ]
+
+-- ---- Years
+
+pub days_mono : (a b : ℕ) → a ≤ b → days_in_years a ≤ days_in_years b
+days_mono a zero le = let e : a ≡ 0 = omega le in rw e omega
+days_mono a (suc b) le =
+    let cases : (a ≡ suc b) ⊎ (a ≤ b) = omega in
+    elim cases [
+      | inl e ↦ rw e omega
+      | inr l ↦ let ih = days_mono a b l in omega ih
+    ]
+
+pub days_step : (P : ℕ) → 1 ≤ P → days_in_years P ≡ days_in_years (P - 1) + year_length (is_leap P)
+days_step zero h = absurd (omega h)
+days_step (suc k) h = let e : suc k - 1 ≡ k = omega in rw e refl
+
+pub place_unique : (P Q a b : ℕ) → 1 ≤ P → 1 ≤ Q → a < year_length (is_leap P) → b < year_length (is_leap Q)
+    → days_in_years (P - 1) + a ≡ days_in_years (Q - 1) + b → P ≡ Q
+place_unique P Q a b p1 q1 la lb e =
+    let dp = days_step P p1 in
+    let dq = days_step Q q1 in
+    let cases : (P < Q) ⊎ (P ≡ Q) ⊎ (Q < P) = omega in
+    elim cases [
+      | inl lt ↦ let m = days_mono P (Q - 1) (omega lt) in absurd (omega (m, dp, la, e))
+      | inr rest ↦ elim rest [
+          | inl same ↦ same
+          | inr gt ↦ let m = days_mono Q (P - 1) (omega gt) in absurd (omega (m, dq, lb, e))
+        ]
+    ]
+
+-- ---- The parts make the day
+
+pub place_pos : (y : ℤ) → IsYear y → 1 ≤ place y
+place_pos y iy = grind (integers, iy)
+
+pub ymd_of_parts : (n : ℕ) (p : Day) → DateOf n p → ymd p.year p.month p.day ≡ Some n
+ymd_of_parts n p dof =
+    let yo = dof.1 in
+    let mo = dof.2 in
+    let dy = dof.3 in
+    let P = place p.year in
+    let pP : 1 ≤ P = place_pos p.year yo.1 in
+    let date2 = mo.3 in
+    let date3 = dy.3 in
+    let lim2 = within (is_leap (place mo.0)) p.month mo.1 date2.1 date2.2 in
+    let lim3 = within (is_leap (place dy.0)) dy.1 p.day date3.1 date3.2 in
+    let dn2 : days_in_years (place mo.0 - 1) + before_month (is_leap (place mo.0)) p.month + (mo.1 - 1) ≡ n = mo.4 in
+    let dn3 : days_in_years (place dy.0 - 1) + before_month (is_leap (place dy.0)) dy.1 + (p.day - 1) ≡ n = dy.4 in
+    let e2 : P ≡ place mo.0 =
+          place_unique P (place mo.0) (yo.0 - 1) (before_month (is_leap (place mo.0)) p.month + (mo.1 - 1)) pP
+            date2.0.0 (omega (yo.2, yo.3)) lim2 (omega (yo.4, dn2)) in
+    let e3 : P ≡ place dy.0 =
+          place_unique P (place dy.0) (yo.0 - 1) (before_month (is_leap (place dy.0)) dy.1 + (p.day - 1)) pP
+            date3.0.0 (omega (yo.2, yo.3)) lim3 (omega (yo.4, dn3)) in
+    let dn2p : days_in_years (P - 1) + before_month (is_leap P) p.month + (mo.1 - 1) ≡ n = rw e2 dn2 in
+    let dn3p : days_in_years (P - 1) + before_month (is_leap P) dy.1 + (p.day - 1) ≡ n = rw e3 dn3 in
+    let d2p : IsDate P p.month mo.1 = rw e2 date2 in
+    let d3p : IsDate P dy.1 p.day = rw e3 date3 in
+    let mm : dy.1 ≡ p.month = month_unique (is_leap P) dy.1 p.month p.day mo.1 d3p.1 d2p.1 d3p.2 d2p.2 (omega (dn2p, dn3p)) in
+    let dn : days_in_years (P - 1) + before_month (is_leap P) p.month + (p.day - 1) ≡ n =
+          subst (λ k. days_in_years (P - 1) + before_month (is_leap P) k + (p.day - 1) ≡ n) mm dn3p in
+    let dl : p.day ≤ month_length (is_leap P) p.month = subst (λ k. p.day ≤ month_length (is_leap P) k) mm d3p.2.1 in
+    let t : (year_ok p.year && leb 1 p.month && leb p.month 12 && leb 1 p.day && leb p.day (month_length (is_leap P) p.month))
+          ≡ true = grind (integers, yo.1, d2p.1, d3p.2, dl) in
+    rw t (ap Some dn)
+
+-- ---- What the two formats write
+
+pub two_digits : (v : ℕ) → v < 100 → two 48 v ≡ digits2 v
+two_digits v lt = go (eqb (v / 10) 0) refl
+  where
+    go : (b : Bool) → eqb (v / 10) 0 ≡ b → two 48 v ≡ digits2 v
+    go true e =
+        let z : v / 10 ≡ 0 = grind e in
+        let q : v / 10 % 10 ≡ 0 = rw z refl in
+        rw (e, q) refl
+    go false e =
+        let lo : v / 10 < 10 = grind lt in
+        let q : v / 10 % 10 ≡ v / 10 = mod-eq_of_lt {n = v / 10} {m = 10} lo in
+        rw (e, q) refl
+
+pub all_le : (b : ℕ) → List ℕ → Bool
+all_le b [] = true
+all_le b (x ∷ xs) = leb x b && all_le b xs
+
+pub all_le_get : (b : ℕ) (xs : List ℕ) (k : ℕ) → all_le b xs ≡ true → get_or xs k 0 ≤ b
+unfolding all_le
+all_le_get b [] k h = omega
+all_le_get b (x ∷ xs) zero h = grind h
+all_le_get b (x ∷ xs) (suc k) h = all_le_get b xs k (grind h)
+
+pub month_le31 : (l : Bool) (m : ℕ) → month_length l m ≤ 31
+unfolding all_le
+month_le31 true m = all_le_get 31 (month_lengths true) (m - 1) refl
+month_le31 false m = all_le_get 31 (month_lengths false) (m - 1) refl
+
+pub writes_ymd : (p : Day) → p.month < 100 → p.day < 100
+    → formatted ymd_format (Some p) None None ≡ Some (ymd_text p.year p.month p.day)
+writes_ymd p lm ld = rw (two_digits p.month lm, two_digits p.day ld) refl
+
+pub writes_ymd_hms : (p : Day) (t : NaiveTime) → p.month < 100 → p.day < 100 → hour_of t < 100 → minute_of t < 100
+    → second_of t < 100
+    → formatted ymd_hms_format (Some p) (Some t) None
+      ≡ Some (ymd_hms_text p.year p.month p.day (hour_of t) (minute_of t) (second_of t))
+writes_ymd_hms p t lm ld lh lmi ls =
+    rw (two_digits p.month lm, two_digits p.day ld, two_digits (hour_of t) lh, two_digits (minute_of t) lmi,
+      two_digits (second_of t) ls) refl
+
+-- ---- The parts of a day are in their ranges.
+
+pub date_bounds : (n : ℕ) (p : Day) → DateOf n p
+    → IsYear p.year × (1 ≤ p.month) × (p.month ≤ 12) × (1 ≤ p.day) × (p.day ≤ 31)
+date_bounds n p dof =
+    let mo = dof.2 in
+    let dy = dof.3 in
+    let ml = month_le31 (is_leap (place dy.0)) dy.1 in
+    let dm : 1 ≤ dy.1 = dy.3.1.0 in
+    (dof.1.1, mo.3.1.0, mo.3.1.1, dy.3.2.0, omega (dy.3.2.1, ml))
+
+pub time_parts : (t : NaiveTime) → t.secs < 86400 → t.frac ≡ 0
+    → (hour_of t ≤ 23) × (minute_of t ≤ 59) × (second_of t ≤ 59)
+    × (hour_of t * 3600 + minute_of t * 60 + second_of t ≡ t.secs)
+time_parts t lt fz = (omega lt, omega, omega fz, omega fz)

@@ -1,0 +1,633 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Reading back what `to_rfc3339` writes: the offset taken back off, the digits at their places, the fraction and the
+-- zone.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Rfc ⦃this_target : ThisTarget⦄ where
+
+from Rattle.chrono.crate.needs use
+    parse-fraction_at-returns-clause-written-goal, text-impl-DateTime-FixedOffset-parse_from_rfc3339-returns-clause-round_trip-goal,
+    parse-read_rfc3339-returns-in_err-year-clause-read-goal, parse-read_rfc3339-returns-in_err-month-clause-read-goal, parse-read_rfc3339-returns-in_err-day-clause-read-goal, parse-read_rfc3339-returns-else-from_ymd_opt-clause-read-goal, parse-read_rfc3339-returns-in_err-hour-clause-read-goal, parse-read_rfc3339-returns-in_err-min-clause-read-goal, parse-read_rfc3339-returns-in_err-read_sec-clause-read-goal, parse-read_rfc3339-returns-in_err-fraction-clause-read-goal, parse-read_rfc3339-returns-else-from_hms_nano_opt-clause-read-goal, parse-read_rfc3339-returns-in_err-east-clause-read-goal, parse-read_rfc3339-returns-then-end-len-clause-read-goal, parse-read_rfc3339-returns-else-east_opt-clause-read-goal, parse-read_rfc3339-returns-else-checked_add_offset-clause-read-goal, parse-read_rfc3339-returns-clause-read-goal, parse-fraction_at-returns-in_err-end-clause-written-goal,
+    parse-fraction_at-returns-then-v-ge1000000000-clause-written-goal, parse-nanosecond-loop-j-preserved-goal
+from Rattle.chrono.crate.proofs.Parses use
+    at_after, default_free, digits_fixed, got, length_fixed, starts2, starts_front, starts_tail, value_fixed
+from Rattle.chrono.crate.proofs.Unique use date_bounds, ymd_of_parts
+from Rattle.chrono.specs use
+    hms_ok, DateOf, hour_of, minute_of, nano_of, rfc3339, second_of, secs_ok, ymd, iso_year, leap_nano, leap_sec, offset_ok,
+    Digits, NoDigit, Starts, auto_fraction, digits2, fixed, rfc_text, sign_byte, value_from, zone_minutes
+from native.Bool use eqb
+from native.List use get_or, get_or-append, length, length-append
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.chrono.specs use InOffset, InRange, all_days, first_day, offset_day, offset_secs, shift
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from Rattle.chrono.types use format-Day as Day, time-NaiveTime as NaiveTime
+from native.Bool use leb, ltb
+from std.Bool use ◌||◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, magnitude, modulo, neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The offset taken back off
+
+pub offset_back : (secs : ℕ) (east : ℤ) → secs < 86400 → InOffset east
+    → (floor_div (pos (offset_secs secs east) +ℤ neg_ℤ east) 86400 ≡ neg_ℤ (floor_div (pos secs +ℤ east) 86400))
+    × (offset_secs (offset_secs secs east) (neg_ℤ east) ≡ secs)
+offset_back secs east ls io = (grind (integers, ls, io), grind (integers, ls, io))
+
+pub shift_back : (days local : ℕ) (q : ℤ) → InRange days → shift days q ≡ Some local → shift local (neg_ℤ q) ≡ Some days
+shift_back days local q ir e = grind (integers, ir, e)
+
+-- ---- The fraction that `to_rfc3339` writes
+
+pub frac_cases : (v : ℕ) → v < 1000000000
+    → (auto_fraction v ≡ [])
+      ⊎ ((k w : ℕ) × (auto_fraction v ≡ 46 ∷ fixed k w) × (1 ≤ k) × (k ≤ 9) × (w % 10 ^ k * 10 ^ (9 - k) ≡ v))
+frac_cases v lt = c1 (eqb v 0) refl
+  where
+    c3 : eqb v 0 ≡ false → eqb (v % 1000000) 0 ≡ false → (b : Bool) → eqb (v % 1000) 0 ≡ b
+        → (auto_fraction v ≡ [])
+          ⊎ ((k w : ℕ) × (auto_fraction v ≡ 46 ∷ fixed k w) × (1 ≤ k) × (k ≤ 9) × (w % 10 ^ k * 10 ^ (9 - k) ≡ v))
+    c3 e0 e1 true e2 =
+        let z : v % 1000 ≡ 0 = grind e2 in
+        let p : 10 ^ 6 ≡ 1000000 = refl in
+        let q : 10 ^ (9 - 6) ≡ 1000 = refl in
+        inr (6, v / 1000, rw (e0, e1, e2) refl, omega, omega, rw (p, q) (omega (lt, z)))
+    c3 e0 e1 false e2 =
+        let p : 10 ^ 9 ≡ 1000000000 = refl in
+        let q : 10 ^ (9 - 9) ≡ 1 = refl in
+        inr (9, v, rw (e0, e1, e2) refl, omega, omega, rw (p, q) (omega lt))
+    c2 : eqb v 0 ≡ false → (b : Bool) → eqb (v % 1000000) 0 ≡ b
+        → (auto_fraction v ≡ [])
+          ⊎ ((k w : ℕ) × (auto_fraction v ≡ 46 ∷ fixed k w) × (1 ≤ k) × (k ≤ 9) × (w % 10 ^ k * 10 ^ (9 - k) ≡ v))
+    c2 e0 true e1 =
+        let z : v % 1000000 ≡ 0 = grind e1 in
+        let p : 10 ^ 3 ≡ 1000 = refl in
+        let q : 10 ^ (9 - 3) ≡ 1000000 = refl in
+        inr (3, v / 1000000, rw (e0, e1) refl, omega, omega, rw (p, q) (omega (lt, z)))
+    c2 e0 false e1 = c3 e0 e1 (eqb (v % 1000) 0) refl
+    c1 : (b : Bool) → eqb v 0 ≡ b
+        → (auto_fraction v ≡ [])
+          ⊎ ((k w : ℕ) × (auto_fraction v ≡ 46 ∷ fixed k w) × (1 ≤ k) × (k ≤ 9) × (w % 10 ^ k * 10 ^ (9 - k) ≡ v))
+    c1 true e0 = inl (rw e0 refl)
+    c1 false e0 = c2 e0 (eqb (v % 1000000) 0) refl
+
+abbrev pub Sign : (s : List ℕ) (k : ℕ) → Type 0
+Sign s k = (get_or s k 256 ≡ 43) ⊎ (get_or s k 256 ≡ 45)
+
+pub sign_no_digit : (s : List ℕ) (k : ℕ) → Sign s k → NoDigit s k
+sign_no_digit s k sg = inl (elim sg [ | inl a ↦ omega a | inr b ↦ omega b ])
+
+-- ---- `nanosecond` and `fraction_at`
+
+pub parse-nanosecond-loop-j-preserved {𝓁} : parse-nanosecond-loop-j-preserved-goal {𝓁}
+parse-nanosecond-loop-j-preserved known ds st dg l1 l9 vb nd =
+    let inv = known.loop-j.invariant ds st dg l1 l9 vb nd in
+    let g = got known.args.s.now known.loop-j.j known.element-s.value known.element-s.is in
+    let g2 : get_or known.args.s.now (known.args.i + length ds) 256 ≡ known.element-s.value =
+          subst (λ k. get_or known.args.s.now k 256 ≡ known.element-s.value) inv.0 g.1 in
+    absurd (elim nd [ | inl a ↦ omega (a, g2, known.if-c-lt48.is) | inr b ↦ omega (b, g2, known.if-c-gt57.is) ])
+
+pub frac_read : (s : List ℕ) (i v : ℕ) → v < 1000000000 → Starts s i (auto_fraction v)
+    → Sign s (i + length (auto_fraction v))
+    → (get_or s i 256 ≡ 46 → ⊥)
+      ⊎ ((ds : List ℕ) × Starts s (i + 1) ds × Digits ds × (1 ≤ length ds) × (length ds ≤ 9)
+        × (value_from 0 ds * 10 ^ (9 - length ds) < 1000000000) × NoDigit s (i + 1 + length ds)
+        × (value_from 0 ds * 10 ^ (9 - length ds) ≡ v) × (i + 1 + length ds ≡ i + length (auto_fraction v)))
+frac_read s i v lt st sg =
+    elim (frac_cases v lt) [
+      | inl e ↦
+          let sg2 : Sign s (i + length (auto_fraction v)) = sg in
+          let ln : i + length (auto_fraction v) ≡ i = rw e omega in
+          let sg3 : Sign s i = subst (λ k. Sign s k) ln sg2 in
+          inl (λ h. elim sg3 [ | inl a ↦ absurd (omega (a, h)) | inr b ↦ absurd (omega (b, h)) ])
+      | inr c ↦
+          let ae : auto_fraction v ≡ 46 ∷ fixed c.0 c.1 = c.2 in
+          let st2 : Starts s i (46 ∷ fixed c.0 c.1) = subst (λ xs. Starts s i xs) ae st in
+          let lf : length (fixed c.0 c.1) ≡ c.0 = length_fixed c.0 c.1 in
+          let ln : i + length (auto_fraction v) ≡ i + 1 + length (fixed c.0 c.1) = rw ae (omega lf) in
+          let sg2 : Sign s (i + 1 + length (fixed c.0 c.1)) = subst (λ k. Sign s k) ln sg in
+          let e1 : 0 * 10 ^ c.0 + c.1 % 10 ^ c.0 ≡ c.1 % 10 ^ c.0 = omega in
+          let ve : value_from 0 (fixed c.0 c.1) * 10 ^ (9 - length (fixed c.0 c.1)) ≡ v =
+                rw (lf, value_fixed 0 c.0 c.1) (ap (λ x. x * 10 ^ (9 - c.0)) e1 ∙ c.5) in
+          inr
+            ( fixed c.0 c.1, starts_tail s i 46 (fixed c.0 c.1) st2, digits_fixed c.0 c.1, omega (lf, c.3)
+            , omega (lf, c.4), omega (ve, lt), sign_no_digit s (i + 1 + length (fixed c.0 c.1)) sg2, ve, sym ln )
+    ]
+
+pub parse-fraction_at-returns-in_err-end-clause-written {𝓁} : parse-fraction_at-returns-in_err-end-clause-written-goal {𝓁}
+parse-fraction_at-returns-in_err-end-clause-written known v lt st sg =
+    elim (frac_read known.args.s.now known.args.i v lt st sg) [
+      | inl dot ↦ absurd (dot (sym known.at.ensures.value ∙ known.if-at-ne46.is))
+      | inr r ↦
+          let n = known.nanosecond-end.ensures.digits r.0 r.1 r.2 r.3 r.4 r.5 r.6 in
+          absurd (cc (n, known.in_err-end.is))
+    ]
+
+pub parse-fraction_at-returns-then-v-ge1000000000-clause-written {𝓁}
+    : parse-fraction_at-returns-then-v-ge1000000000-clause-written-goal {𝓁}
+parse-fraction_at-returns-then-v-ge1000000000-clause-written known v lt st sg =
+    elim (frac_read known.args.s.now known.args.i v lt st sg) [
+      | inl dot ↦ absurd (dot (sym known.at.ensures.value ∙ known.if-at-ne46.is))
+      | inr r ↦
+          let n = known.nanosecond-end.ensures.digits r.0 r.1 r.2 r.3 r.4 r.5 r.6 in
+          let f : known.in_ok-end.field-0
+                ≡ (known.args.i + 1 + length r.0, value_from 0 r.0 * 10 ^ (9 - length r.0)) =
+                cc (n, known.in_ok-end.is) in
+          let f1 : known.in_ok-end.field-0.1 ≡ v = ap (λ q. q.1) f ∙ r.7 in
+          absurd (omega (f1, lt, known.if-v-ge1000000000.is))
+    ]
+
+pub parse-fraction_at-returns-clause-written {𝓁} : parse-fraction_at-returns-clause-written-goal {𝓁}
+parse-fraction_at-returns-clause-written known v lt st sg =
+    elim (frac_read known.args.s.now known.args.i v lt st sg) [
+      | inl dot ↦ absurd (dot (sym known.at.ensures.value ∙ known.if-at-ne46.is))
+      | inr r ↦
+          let n = known.nanosecond-end.ensures.digits r.0 r.1 r.2 r.3 r.4 r.5 r.6 in
+          let f : known.in_ok-end.field-0
+                ≡ (known.args.i + 1 + length r.0, value_from 0 r.0 * 10 ^ (9 - length r.0)) =
+                cc (n, known.in_ok-end.is) in
+          let f0 : known.in_ok-end.field-0.0 ≡ known.args.i + length (auto_fraction v) = ap (λ q. q.0) f ∙ r.8 in
+          let f1 : known.in_ok-end.field-0.1 ≡ v = ap (λ q. q.1) f ∙ r.7 in
+          rw (f0, f1) refl
+    ]
+
+-- ---- Where the parts of what `to_rfc3339` writes are
+
+pub starts_end : (A B : List ℕ) → Starts (A ++ B) (length A) B
+starts_end A B =
+    ( omega (length-append A B)
+    , λ k lt. at_after A B k (length A + k) refl ∙ default_free B k lt )
+
+pub starts_mid : (A B C : List ℕ) → Starts (A ++ (B ++ C)) (length A) B
+starts_mid A B C =
+    let w = starts_end A (B ++ C) in
+    ( omega (w.0, length-append B C)
+    , λ k lt.
+        let lb : k < length (B ++ C) = omega (lt, length-append B C) in
+        w.1 k lb ∙ get_or-append B C 0 k lt )
+
+pub sign_is : (e : ℤ) → (sign_byte e ≡ 43) ⊎ (sign_byte e ≡ 45)
+sign_is e = go (ltb_ℤ e (pos 0)) refl
+  where
+    go : (b : Bool) → ltb_ℤ e (pos 0) ≡ b → (sign_byte e ≡ 43) ⊎ (sign_byte e ≡ 45)
+    go true h = inr (rw h refl)
+    go false h = inl (rw h refl)
+
+pub rfc_layout : (s : List ℕ) (y m d h mi sec v : ℕ) (east : ℤ) → s ≡ rfc_text y m d h mi sec v east
+    → Starts s 0 (fixed 4 y) × Starts s 5 (digits2 m) × Starts s 8 (digits2 d) × Starts s 11 (digits2 h)
+    × Starts s 14 (digits2 mi) × Starts s 17 (digits2 sec) × Starts s 19 (auto_fraction v)
+    × Starts s (19 + length (auto_fraction v)) (zone_minutes true east) × Sign s (19 + length (auto_fraction v))
+    × (length s ≡ 19 + length (auto_fraction v) + 6)
+rfc_layout s y m d h mi sec v east e =
+    let F = auto_fraction v in
+    let Z = zone_minutes true east in
+    let A = fixed 4 y ++ (45 ∷ (digits2 m ++ (45 ∷ (digits2 d ++ (84 ∷ (digits2 h ++ (58 ∷ (digits2 mi ++ (58 ∷ digits2 sec))))))))) in
+    let T = 45 ∷ (digits2 m ++ (45 ∷ (digits2 d ++ (84 ∷ (digits2 h ++ (58 ∷ (digits2 mi ++ (58 ∷ (digits2 sec ++ (F ++ Z)))))))))) in
+    let whole : s ≡ A ++ (F ++ Z) = e in
+    let la : length A ≡ 19 = refl in
+    let lz : length Z ≡ 6 = refl in
+    let len : length s ≡ 19 + length F + 6 = rw whole (omega (length-append A (F ++ Z), length-append F Z, la, lz)) in
+    let g : (j : ℕ) → j < 19 → get_or s j 256 ≡ get_or A j 0 = λ j lt.
+          let st = starts_front A (F ++ Z) in
+          let z : 0 + j ≡ j = omega in
+          let x : get_or (A ++ (F ++ Z)) (0 + j) 256 ≡ get_or A j 0 = st.1 j (omega (lt, la)) in
+          rw whole (subst (λ k. get_or (A ++ (F ++ Z)) k 256 ≡ get_or A j 0) z x) in
+    let two : (n : ℕ) (w : ℕ) → n + 1 < 19 → get_or A n 0 ≡ get_or (digits2 w) 0 0
+          → get_or A (n + 1) 0 ≡ get_or (digits2 w) 1 0 → Starts s n (digits2 w) = λ n w lt e0 e1.
+          starts2 s n _ _ (g n (omega lt) ∙ e0) (g (n + 1) lt ∙ e1) (omega (len, lt)) in
+    let lf : Starts s 19 F = subst (λ k. Starts s k F) la (rw whole (starts_mid A F Z)) in
+    let assoc : s ≡ (A ++ F) ++ Z = whole ∙ sym (append_assoc A F Z) in
+    let laf : length (A ++ F) ≡ 19 + length F = rw (length-append A F, la) refl in
+    let lzs : Starts s (19 + length F) Z = subst (λ k. Starts s k Z) laf (rw assoc (starts_end (A ++ F) Z)) in
+    let z0 : get_or s (19 + length F + 0) 256 ≡ get_or Z 0 0 = lzs.1 0 (omega lz) in
+    let zz : 19 + length F + 0 ≡ 19 + length F = omega in
+    let sb : get_or s (19 + length F) 256 ≡ sign_byte east = rw zz at z0 in
+    ( rw whole (starts_front (fixed 4 y) T)
+    , two 5 m omega refl refl
+    , two 8 d omega refl refl
+    , two 11 h omega refl refl
+    , two 14 mi omega refl refl
+    , two 17 sec omega refl refl
+    , lf
+    , lzs
+    , elim (sign_is east) [ | inl a ↦ inl (sb ∙ a) | inr b ↦ inr (sb ∙ b) ]
+    , len )
+
+-- ---- The leap second
+
+pub sec_case_not : (r sec s2 : ℕ) → (r ≡ 60 → ⊥) → r ≡ sec → s2 ≡ r → s2 ≡ leap_sec sec
+sec_case_not r sec s2 ne rs e = go (eqb sec 60) refl
+  where
+    go : (b : Bool) → eqb sec 60 ≡ b → s2 ≡ leap_sec sec
+    go true h = absurd (ne (rs ∙ grind h))
+    go false h = rw h (e ∙ rs)
+
+pub leap_case_not : (r sec l k : ℕ) → (r ≡ 60 → ⊥) → r ≡ sec → l ≡ 0 → l + k ≡ leap_nano sec k
+leap_case_not r sec l k ne rs e = go (eqb sec 60) refl
+  where
+    go : (b : Bool) → eqb sec 60 ≡ b → l + k ≡ leap_nano sec k
+    go true h = absurd (ne (rs ∙ grind h))
+    go false h = rw h (omega e)
+
+-- ---- `read_rfc3339`
+
+pub parse-read_rfc3339-returns-in_err-year-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-year-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-year-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    absurd (cc (known.four_digits-year.ensures.digits y ly L.0, known.in_err-year.is))
+
+pub parse-read_rfc3339-returns-in_err-month-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-month-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-month-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    absurd (cc (known.two_digits-month.ensures.value m lm L.1, known.in_err-month.is))
+
+pub parse-read_rfc3339-returns-in_err-day-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-day-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-day-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    absurd (cc (known.two_digits-day.ensures.value d ld L.2, known.in_err-day.is))
+
+pub parse-read_rfc3339-returns-else-from_ymd_opt-clause-read {𝓁} : parse-read_rfc3339-returns-else-from_ymd_opt-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-else-from_ymd_opt-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    absurd (cc (ymdn, known.in-None.is))
+
+pub parse-read_rfc3339-returns-in_err-hour-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-hour-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-hour-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    absurd (cc (known.two_digits-hour.ensures.value h lh L.3, known.in_err-hour.is))
+
+pub parse-read_rfc3339-returns-in_err-min-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-min-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-min-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    absurd (cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_err-min.is))
+
+pub parse-read_rfc3339-returns-in_err-read_sec-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-read_sec-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-read_sec-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    absurd (cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_err-read_sec.is))
+
+pub parse-read_rfc3339-returns-in_err-fraction-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-fraction-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-fraction-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    absurd (cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_err-fraction.is))
+
+pub parse-read_rfc3339-returns-else-from_hms_nano_opt-clause-read {𝓁} : parse-read_rfc3339-returns-else-from_hms_nano_opt-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-else-from_hms_nano_opt-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    let ff : known.in_ok-fraction.field-0 ≡ (v, 19 + length (auto_fraction v)) =
+          cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_ok-fraction.is) in
+    let ffv : known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0 ≡ leap_nano sec v =
+          ap (λ q. known.if-read_sec-eq60-2.leap + q) (ap (λ q. q.0) ff) ∙ fleap v in
+    let hok : hms_ok known.in_ok-hour.field-0 known.in_ok-min.field-0 known.if-read_sec-eq60.sec
+          (known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0) ≡ true = rw (fh, fmi, fsec, ffv) hk in
+    let hn = rw known.in-None-from_hms_nano_opt.is at known.from_hms_nano_opt-time.ensures.value in
+    absurd (cc (hn, hok))
+
+pub parse-read_rfc3339-returns-in_err-east-clause-read {𝓁} : parse-read_rfc3339-returns-in_err-east-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-in_err-east-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    let ff : known.in_ok-fraction.field-0 ≡ (v, 19 + length (auto_fraction v)) =
+          cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_ok-fraction.is) in
+    let ffv : known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0 ≡ leap_nano sec v =
+          ap (λ q. known.if-read_sec-eq60-2.leap + q) (ap (λ q. q.0) ff) ∙ fleap v in
+    let hok : hms_ok known.in_ok-hour.field-0 known.in_ok-min.field-0 known.if-read_sec-eq60.sec
+          (known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0) ≡ true = rw (fh, fmi, fsec, ffv) hk in
+    let ht = rw known.in-Some-from_hms_nano_opt.is at known.from_hms_nano_opt-time.ensures.value in
+    let fi : known.in_ok-fraction.field-0.1 ≡ 19 + length (auto_fraction v) = ap (λ q. q.1) ff in
+    let lz : Starts known.args.s.now known.in_ok-fraction.field-0.1 (zone_minutes true east) =
+          subst (λ k. Starts known.args.s.now k (zone_minutes true east)) (sym fi) L.7 in
+    absurd (cc (known.zone_at-east.ensures.written east io em lz, known.in_err-east.is))
+
+pub parse-read_rfc3339-returns-then-end-len-clause-read {𝓁} : parse-read_rfc3339-returns-then-end-len-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-then-end-len-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    let ff : known.in_ok-fraction.field-0 ≡ (v, 19 + length (auto_fraction v)) =
+          cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_ok-fraction.is) in
+    let ffv : known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0 ≡ leap_nano sec v =
+          ap (λ q. known.if-read_sec-eq60-2.leap + q) (ap (λ q. q.0) ff) ∙ fleap v in
+    let hok : hms_ok known.in_ok-hour.field-0 known.in_ok-min.field-0 known.if-read_sec-eq60.sec
+          (known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0) ≡ true = rw (fh, fmi, fsec, ffv) hk in
+    let ht = rw known.in-Some-from_hms_nano_opt.is at known.from_hms_nano_opt-time.ensures.value in
+    let fi : known.in_ok-fraction.field-0.1 ≡ 19 + length (auto_fraction v) = ap (λ q. q.1) ff in
+    let lz : Starts known.args.s.now known.in_ok-fraction.field-0.1 (zone_minutes true east) =
+          subst (λ k. Starts known.args.s.now k (zone_minutes true east)) (sym fi) L.7 in
+    let fz : known.in_ok-east.field-0 ≡ (east, known.in_ok-fraction.field-0.1 + 6) =
+          cc (known.zone_at-east.ensures.written east io em lz, known.in_ok-east.is) in
+    let fe : known.in_ok-east.field-0.0 ≡ east = ap (λ q. q.0) fz in
+    let f1 : known.in_ok-east.field-0.1 ≡ known.in_ok-fraction.field-0.1 + 6 = ap (λ q. q.1) fz in
+    absurd (omega (f1, fi, L.9, known.len-2.ensures.value, known.if-end-len.is))
+
+pub parse-read_rfc3339-returns-else-east_opt-clause-read {𝓁} : parse-read_rfc3339-returns-else-east_opt-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-else-east_opt-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    let ff : known.in_ok-fraction.field-0 ≡ (v, 19 + length (auto_fraction v)) =
+          cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_ok-fraction.is) in
+    let ffv : known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0 ≡ leap_nano sec v =
+          ap (λ q. known.if-read_sec-eq60-2.leap + q) (ap (λ q. q.0) ff) ∙ fleap v in
+    let hok : hms_ok known.in_ok-hour.field-0 known.in_ok-min.field-0 known.if-read_sec-eq60.sec
+          (known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0) ≡ true = rw (fh, fmi, fsec, ffv) hk in
+    let ht = rw known.in-Some-from_hms_nano_opt.is at known.from_hms_nano_opt-time.ensures.value in
+    let fi : known.in_ok-fraction.field-0.1 ≡ 19 + length (auto_fraction v) = ap (λ q. q.1) ff in
+    let lz : Starts known.args.s.now known.in_ok-fraction.field-0.1 (zone_minutes true east) =
+          subst (λ k. Starts known.args.s.now k (zone_minutes true east)) (sym fi) L.7 in
+    let fz : known.in_ok-east.field-0 ≡ (east, known.in_ok-fraction.field-0.1 + 6) =
+          cc (known.zone_at-east.ensures.written east io em lz, known.in_ok-east.is) in
+    let fe : known.in_ok-east.field-0.0 ≡ east = ap (λ q. q.0) fz in
+    let ok_e : offset_ok known.in_ok-east.field-0.0 ≡ true = rw fe (grind (integers, io)) in
+    let on = rw known.in-None-east_opt.is at known.east_opt-offset.ensures.value in
+    absurd (cc (on, ok_e))
+
+pub parse-read_rfc3339-returns-else-checked_add_offset-clause-read {𝓁} : parse-read_rfc3339-returns-else-checked_add_offset-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-else-checked_add_offset-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    let ff : known.in_ok-fraction.field-0 ≡ (v, 19 + length (auto_fraction v)) =
+          cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_ok-fraction.is) in
+    let ffv : known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0 ≡ leap_nano sec v =
+          ap (λ q. known.if-read_sec-eq60-2.leap + q) (ap (λ q. q.0) ff) ∙ fleap v in
+    let hok : hms_ok known.in_ok-hour.field-0 known.in_ok-min.field-0 known.if-read_sec-eq60.sec
+          (known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0) ≡ true = rw (fh, fmi, fsec, ffv) hk in
+    let ht = rw known.in-Some-from_hms_nano_opt.is at known.from_hms_nano_opt-time.ensures.value in
+    let fi : known.in_ok-fraction.field-0.1 ≡ 19 + length (auto_fraction v) = ap (λ q. q.1) ff in
+    let lz : Starts known.args.s.now known.in_ok-fraction.field-0.1 (zone_minutes true east) =
+          subst (λ k. Starts known.args.s.now k (zone_minutes true east)) (sym fi) L.7 in
+    let fz : known.in_ok-east.field-0 ≡ (east, known.in_ok-fraction.field-0.1 + 6) =
+          cc (known.zone_at-east.ensures.written east io em lz, known.in_ok-east.is) in
+    let fe : known.in_ok-east.field-0.0 ≡ east = ap (λ q. q.0) fz in
+    let ok_e : offset_ok known.in_ok-east.field-0.0 ≡ true = rw fe (grind (integers, io)) in
+    let fo = rw known.in-Some-east_opt.is at known.east_opt-offset.ensures.value in
+    let nl = known.new-local.ensures.value in
+    let lsecs : known.new-local.result.time.secs ≡ h * 3600 + mi * 60 + leap_sec sec =
+          ap (λ q. q.secs) nl.1 ∙ ht.1 ∙ rw (fh, fmi, fsec) refl in
+    let ldate : known.new-local.result.date ≡ n = nl.0 ∙ fdate in
+    let back : offset_day known.new-local.result.date known.new-local.result.time.secs (neg_ℤ known.in_ok-east.field-0.0)
+          ≡ Some u = rw (ldate, lsecs, fe) ou in
+    let cn = rw known.in-None-checked_add_offset.is at known.checked_add_offset-utc.ensures.value in
+    absurd (cc (cn, back))
+
+pub parse-read_rfc3339-returns-clause-read {𝓁} : parse-read_rfc3339-returns-clause-read-goal {𝓁}
+parse-read_rfc3339-returns-clause-read known y m d h mi sec v n u east e ly lm ld lh lmi ls lv io em yn hk ou =
+    let L = rfc_layout known.args.s.now y m d h mi sec v east e in
+    let fy : known.in_ok-year.field-0 ≡ y = cc (known.four_digits-year.ensures.digits y ly L.0, known.in_ok-year.is) in
+    let fm : known.in_ok-month.field-0 ≡ m = cc (known.two_digits-month.ensures.value m lm L.1, known.in_ok-month.is) in
+    let fd : known.in_ok-day.field-0 ≡ d = cc (known.two_digits-day.ensures.value d ld L.2, known.in_ok-day.is) in
+    let ymdn : known.from_ymd_opt-date.result ≡ Some n = known.from_ymd_opt-date.ensures.value ∙ rw (fy, fm, fd) yn in
+    let fdate : known.in-Some.field-0 ≡ n = cc (ymdn, known.in-Some.is) in
+    let fh : known.in_ok-hour.field-0 ≡ h = cc (known.two_digits-hour.ensures.value h lh L.3, known.in_ok-hour.is) in
+    let fmi : known.in_ok-min.field-0 ≡ mi = cc (known.two_digits-min.ensures.value mi lmi L.4, known.in_ok-min.is) in
+    let fs : known.in_ok-read_sec.field-0 ≡ sec = cc (known.two_digits-read_sec.ensures.value sec ls L.5, known.in_ok-read_sec.is) in
+    let fsec : known.if-read_sec-eq60.sec ≡ leap_sec sec =
+          elim known.if-read_sec-eq60.branch [
+            | inl way ↦ grind (way.sec-is, way.if-read_sec-eq60.is, fs)
+            | inr way ↦ sec_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60.sec way.if-read_sec-eq60.is fs way.sec-is
+          ] in
+    let fleap : (k : ℕ) → known.if-read_sec-eq60-2.leap + k ≡ leap_nano sec k = λ k.
+          elim known.if-read_sec-eq60-2.branch [
+            | inl way ↦ grind (way.leap-is, way.if-read_sec-eq60-2.is, fs)
+            | inr way ↦ leap_case_not known.in_ok-read_sec.field-0 sec known.if-read_sec-eq60-2.leap k way.if-read_sec-eq60-2.is fs way.leap-is
+          ] in
+    let ff : known.in_ok-fraction.field-0 ≡ (v, 19 + length (auto_fraction v)) =
+          cc (known.fraction_at-fraction.ensures.written v lv L.6 L.8, known.in_ok-fraction.is) in
+    let ffv : known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0 ≡ leap_nano sec v =
+          ap (λ q. known.if-read_sec-eq60-2.leap + q) (ap (λ q. q.0) ff) ∙ fleap v in
+    let hok : hms_ok known.in_ok-hour.field-0 known.in_ok-min.field-0 known.if-read_sec-eq60.sec
+          (known.if-read_sec-eq60-2.leap + known.in_ok-fraction.field-0.0) ≡ true = rw (fh, fmi, fsec, ffv) hk in
+    let ht = rw known.in-Some-from_hms_nano_opt.is at known.from_hms_nano_opt-time.ensures.value in
+    let fi : known.in_ok-fraction.field-0.1 ≡ 19 + length (auto_fraction v) = ap (λ q. q.1) ff in
+    let lz : Starts known.args.s.now known.in_ok-fraction.field-0.1 (zone_minutes true east) =
+          subst (λ k. Starts known.args.s.now k (zone_minutes true east)) (sym fi) L.7 in
+    let fz : known.in_ok-east.field-0 ≡ (east, known.in_ok-fraction.field-0.1 + 6) =
+          cc (known.zone_at-east.ensures.written east io em lz, known.in_ok-east.is) in
+    let fe : known.in_ok-east.field-0.0 ≡ east = ap (λ q. q.0) fz in
+    let ok_e : offset_ok known.in_ok-east.field-0.0 ≡ true = rw fe (grind (integers, io)) in
+    let fo = rw known.in-Some-east_opt.is at known.east_opt-offset.ensures.value in
+    let nl = known.new-local.ensures.value in
+    let lsecs : known.new-local.result.time.secs ≡ h * 3600 + mi * 60 + leap_sec sec =
+          ap (λ q. q.secs) nl.1 ∙ ht.1 ∙ rw (fh, fmi, fsec) refl in
+    let ldate : known.new-local.result.date ≡ n = nl.0 ∙ fdate in
+    let back : offset_day known.new-local.result.date known.new-local.result.time.secs (neg_ℤ known.in_ok-east.field-0.0)
+          ≡ Some u = rw (ldate, lsecs, fe) ou in
+    let ca = rw known.in-Some-checked_add_offset.is at known.checked_add_offset-utc.ensures.value in
+    let r = known.from_naive_utc_and_offset.ensures.value in
+    let dt : known.in-Some-checked_add_offset.field-0.date ≡ u = cc (ca.0, back) in
+    ( ap (λ q. q.date) r.0 ∙ dt
+    , ap (λ q. q.time.secs) r.0 ∙ ca.1 ∙ rw (lsecs, fe) refl
+    , ap (λ q. q.time.frac) r.0 ∙ ca.2 ∙ ap (λ q. q.frac) nl.1 ∙ ht.2 ∙ ffv
+    , ap (λ q. q.east) r.1 ∙ fo.1 ∙ fe )
+
+-- ---- `parse_from_rfc3339` reads back what `to_rfc3339` writes
+
+pub ok_map : {X E : Type 0} (r : Result X E) (A B : X → Type 0) → ((x : X) → A x → B x)
+    → elim r [ | Ok x ↦ A x | Err _ ↦ ⊥ ] → elim r [ | Ok x ↦ B x | Err _ ↦ ⊥ ]
+ok_map (Ok x) A B f h = f x h
+ok_map (Err e) A B f h = h
+
+pub rfc_is : (p : Day) (t : NaiveTime) (east : ℤ) → (pos 0 ≤ℤ p.year) → (p.year ≤ℤ pos 9999)
+    → rfc3339 p t east ≡ rfc_text (magnitude p.year) p.month p.day (hour_of t) (minute_of t) (second_of t) (nano_of t) east
+rfc_is p t east lo hi =
+    let c : (leb_ℤ (pos 0) p.year && leb_ℤ p.year (pos 9999)) ≡ true = grind (integers, lo, hi) in
+    rw c refl
+
+pub year_pos : (y : ℤ) → (pos 0 ≤ℤ y) → y ≡ pos (magnitude y)
+year_pos y lo = grind (integers, lo)
+
+pub offset_lt : (secs : ℕ) (east : ℤ) → offset_secs secs east < 86400
+offset_lt secs east = grind integers
+
+pub offset_mod : (secs : ℕ) (east : ℤ) → modulo east 60 ≡ 0 → offset_secs secs east % 60 ≡ secs % 60
+offset_mod secs east em = grind (integers, em)
+
+-- The second that `%S` writes, read back with the leap second
+pub leap_parts : (t : NaiveTime) → t.secs < 86400 → t.frac < 2000000000 → (t.frac < 1000000000) ⊎ (t.secs % 60 ≡ 59)
+    → (hms_ok (hour_of t) (minute_of t) (leap_sec (second_of t)) (leap_nano (second_of t) (nano_of t)) ≡ true)
+    × (hour_of t * 3600 + minute_of t * 60 + leap_sec (second_of t) ≡ t.secs)
+    × (leap_nano (second_of t) (nano_of t) ≡ t.frac) × (second_of t < 100)
+leap_parts t ls lf c =
+    let cases : (t.frac < 1000000000) ⊎ (1000000000 ≤ t.frac) = omega in
+    elim cases [
+      | inl small ↦
+          let s0 : second_of t ≡ t.secs % 60 = omega small in
+          let n0 : nano_of t ≡ t.frac = omega small in
+          let e : eqb (t.secs % 60) 60 ≡ false = grind in
+          let g : hms_ok (t.secs / 3600) (t.secs / 60 % 60) (t.secs % 60) t.frac ≡ true = grind (ls, small) in
+          rw (s0, n0, e) (g, omega ls, refl, omega)
+      | inr big ↦
+          let l59 : t.secs % 60 ≡ 59 = elim c [ | inl a ↦ absurd (omega (a, big)) | inr b ↦ b ] in
+          let s0 : second_of t ≡ 60 = omega (l59, big, lf) in
+          let n0 : nano_of t ≡ t.frac - 1000000000 = omega (big, lf) in
+          let g : hms_ok (t.secs / 3600) (t.secs / 60 % 60) 59 (1000000000 + (t.frac - 1000000000)) ≡ true =
+                grind (ls, lf, big) in
+          rw (s0, n0) (g, omega l59, omega big, omega)
+    ]
+
+pub text-impl-DateTime-FixedOffset-parse_from_rfc3339-returns-clause-round_trip {𝓁}
+    : text-impl-DateTime-FixedOffset-parse_from_rfc3339-returns-clause-round_trip-goal {𝓁}
+text-impl-DateTime-FixedOffset-parse_from_rfc3339-returns-clause-round_trip known days time east p t local ir ls sok io em
+  od dof ts tf lo hi te =
+    let y = magnitude p.year in
+    let yp : p.year ≡ pos y = year_pos p.year lo in
+    let b = date_bounds local p dof in
+    let tl : t.secs < 86400 = rw ts (offset_lt time.secs east) in
+    let fl : time.frac < 2000000000 = grind sok in
+    let tm : t.secs % 60 ≡ time.secs % 60 = rw ts (offset_mod time.secs east em) in
+    let lc : (t.frac < 1000000000) ⊎ (t.secs % 60 ≡ 59) =
+          let c2 : (time.frac < 1000000000) ⊎ (time.secs % 60 ≡ 59) = grind sok in
+          elim c2 [ | inl a ↦ inl (omega (a, tf)) | inr b2 ↦ inr (omega (b2, tm)) ] in
+    let parts = leap_parts t tl (omega (fl, tf)) lc in
+    let se : known.as_bytes.result.now
+          ≡ rfc_text y p.month p.day (hour_of t) (minute_of t) (second_of t) (nano_of t) east =
+          known.as_bytes.ensures.same ∙ te ∙ rfc_is p t east lo hi in
+    let yo : ymd (pos y) p.month p.day ≡ Some local =
+          subst (λ z. ymd z p.month p.day ≡ Some local) yp (ymd_of_parts local p dof) in
+    let ob = offset_back time.secs east ls io in
+    let back : offset_day local (hour_of t * 3600 + minute_of t * 60 + leap_sec (second_of t)) (neg_ℤ east) ≡ Some days =
+          rw (parts.1, ts, ob.0) (shift_back days local (floor_div (pos time.secs +ℤ east) 86400) ir od) in
+    let r = known.read_rfc3339.ensures.read y p.month p.day (hour_of t) (minute_of t) (second_of t) (nano_of t) local
+          days east se (grind (integers, lo, hi, yp)) (omega b.2) (omega b.4) (omega tl) (omega tl) parts.3
+          (omega tl) io em yo parts.0 back in
+    let secs_back : offset_secs (hour_of t * 3600 + minute_of t * 60 + leap_sec (second_of t)) (neg_ℤ east) ≡ time.secs =
+          rw (parts.1, ts) ob.1 in
+    ok_map known.read_rfc3339.result
+      (λ m. (m.utc.date ≡ days)
+        × (m.utc.time.secs ≡ offset_secs (hour_of t * 3600 + minute_of t * 60 + leap_sec (second_of t)) (neg_ℤ east))
+        × (m.utc.time.frac ≡ leap_nano (second_of t) (nano_of t)) × (m.offset.east ≡ east))
+      (λ m. (m.utc.date ≡ days) × (m.utc.time.secs ≡ time.secs) × (m.utc.time.frac ≡ time.frac) × (m.offset.east ≡ east))
+      (λ m h. (h.0, h.1 ∙ secs_back, h.2 ∙ parts.2 ∙ tf, h.3))
+      r

@@ -1,0 +1,897 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! `format` with strftime items, as the crate's `format` writes them. The contracts say that the text is
+//! `specs.formatted`: the format's bytes with each item replaced by its text, defined in `specs/Formats.antt` over
+//! the proved parts of the date and the time.
+
+use crate::date::NaiveDate;
+use crate::datetime::{DateTime, NaiveDateTime};
+use crate::offset::Offset;
+use crate::time::NaiveTime;
+
+ghost { from native.List use drop, get_or, length, take };
+ghost { from RattleIntegers.Integer use floor_div, magnitude, modulo, neg_ℤ };
+
+/// The parts of a date that the items write.
+#[derive(Clone, Copy)]
+pub(crate) struct Day {
+    pub(crate) days: u32,
+    pub(crate) year: i32,
+    pub(crate) month: u32,
+    pub(crate) day: u32,
+    pub(crate) ordinal: u32,
+    pub(crate) iso_year: i32,
+    pub(crate) iso_week: u32,
+
+    ghost is_known: { (1 ≤ month) × (month ≤ 12) × (day ≤ 31) × (ordinal ≤ 366) },
+}
+
+/// An offset, and whether its name is `UTC`.
+#[derive(Clone, Copy)]
+pub(crate) struct Zone {
+    pub(crate) east: i32,
+    pub(crate) utc: bool,
+
+    ghost is_known: { specs.InOffset east },
+}
+
+#[inline(always)]
+fn put(out: &mut String, byte: u8)
+    requires { byte < 128 }
+    ensures { out.new ≡ out.old ++ [ byte ] }
+{
+    out.push(byte as char);
+}
+
+fn pow10(k: u32) -> u64
+    requires { k < 20 }
+    ensures { result ≡ 10 ^ k }
+{
+    match k {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1_000,
+        4 => 10_000,
+        5 => 100_000,
+        6 => 1_000_000,
+        7 => 10_000_000,
+        8 => 100_000_000,
+        9 => 1_000_000_000,
+        10 => 10_000_000_000,
+        11 => 100_000_000_000,
+        12 => 1_000_000_000_000,
+        13 => 10_000_000_000_000,
+        14 => 100_000_000_000_000,
+        15 => 1_000_000_000_000_000,
+        16 => 10_000_000_000_000_000,
+        17 => 100_000_000_000_000_000,
+        18 => 1_000_000_000_000_000_000,
+        _ => 10_000_000_000_000_000_000,
+    }
+}
+
+/// `width` digits of `n`.
+fn put_fixed(out: &mut String, width: u32, n: u64)
+    requires { width < 20 }
+    ensures { out.new ≡ out.old ++ specs.fixed width n }
+{
+    let mut k = width;
+    while k > 0 {
+        k -= 1;
+        put(out, b'0' + (n / pow10(k) % 10) as u8);
+    }
+}
+
+/// How many digits `n` has.
+fn width(n: u64) -> u32
+    ensures { result ≡ specs.width_of 19 n }
+    ensures range { (1 ≤ result) × (result ≤ 20) }
+{
+    let mut k: u32 = 19;
+    while k > 0 {
+        if pow10(k) <= n {
+            return k + 1;
+        }
+        k -= 1;
+    }
+    1
+}
+
+fn put_fill(out: &mut String, count: u32, byte: u8)
+    requires { byte < 128 }
+    ensures { out.new ≡ out.old ++ specs.fill count byte }
+{
+    let mut k = count;
+    while k > 0 {
+        put(out, byte);
+        k -= 1;
+    }
+}
+
+/// A number with its padding, as Rust's `{:0w$}`, `{:w$}` and `{}` write it.
+fn put_padded(out: &mut String, pad: u32, size: u32, v: i64, plus: bool)
+    requires { (neg_ℤ (pos 4611686018427387904) <ℤ v) × (size < 30) }
+    ensures { out.new ≡ out.old ++ specs.padded pad size v plus }
+{
+    let digits: u64 = if v < 0 { (0 - v) as u64 } else { v as u64 };
+    let w = width(digits);
+    let signs: u32 = if v < 0 || plus { 1 } else { 0 };
+    let room = if size >= signs + w { size - signs - w } else { 0 };
+    if pad == 48 {
+        put_sign(out, v, plus);
+        put_fill(out, room, b'0');
+        put_fixed(out, w, digits);
+    } else if pad == 95 {
+        put_fill(out, room, b' ');
+        put_sign(out, v, plus);
+        put_fixed(out, w, digits);
+    } else {
+        put_sign(out, v, plus);
+        put_fixed(out, w, digits);
+    }
+}
+
+#[inline(always)]
+fn put_sign(out: &mut String, v: i64, plus: bool)
+    ensures { out.new ≡ out.old ++ specs.sign_of v plus }
+{
+    if v < 0 {
+        put(out, b'-');
+    } else if plus {
+        put(out, b'+');
+    }
+}
+
+/// A byte as two digits, as the crate writes one: none, a space or a zero for a tens digit of 0.
+fn put_two(out: &mut String, pad: u32, v: u32)
+    requires { v < 256 }
+    ensures { out.new ≡ out.old ++ specs.two pad v }
+{
+    if v / 10 == 0 {
+        if pad == 45 {
+        } else if pad == 95 {
+            put(out, b' ');
+        } else {
+            put(out, b'0');
+        }
+        put(out, b'0' + (v % 10) as u8);
+    } else {
+        put(out, b'0' + (v / 10) as u8);
+        put(out, b'0' + (v % 10) as u8);
+    }
+}
+
+#[inline(always)]
+fn put_digits2(out: &mut String, n: u32)
+    ensures { out.new ≡ out.old ++ specs.digits2 n }
+{
+    put(out, b'0' + (n / 10 % 10) as u8);
+    put(out, b'0' + (n % 10) as u8);
+}
+
+fn put_year(out: &mut String, pad: u32, y: i32)
+    ensures { out.new ≡ out.old ++ specs.year_text pad y }
+{
+    if y >= 1000 && y <= 9999 {
+        put_fixed(out, 4, y as u64);
+    } else if y >= 0 && y < 10000 {
+        put_padded(out, pad, 4, y as i64, false);
+    } else {
+        put_padded(out, pad, 5, y as i64, true);
+    }
+}
+
+fn put_iso_year(out: &mut String, y: i32)
+    ensures { out.new ≡ out.old ++ specs.iso_year y }
+{
+    if y >= 0 && y <= 9999 {
+        put_fixed(out, 4, y as u64);
+    } else {
+        put_padded(out, 48, 5, y as i64, true);
+    }
+}
+
+fn put_short_weekday(out: &mut String, w: u32)
+    ensures { out.new ≡ out.old ++ specs.short_weekday w }
+{
+    match w {
+        0 => out.push_str("Mon"),
+        1 => out.push_str("Tue"),
+        2 => out.push_str("Wed"),
+        3 => out.push_str("Thu"),
+        4 => out.push_str("Fri"),
+        5 => out.push_str("Sat"),
+        6 => out.push_str("Sun"),
+        _ => {}
+    }
+}
+
+fn put_long_weekday(out: &mut String, w: u32)
+    ensures { out.new ≡ out.old ++ specs.long_weekday w }
+{
+    match w {
+        0 => out.push_str("Monday"),
+        1 => out.push_str("Tuesday"),
+        2 => out.push_str("Wednesday"),
+        3 => out.push_str("Thursday"),
+        4 => out.push_str("Friday"),
+        5 => out.push_str("Saturday"),
+        6 => out.push_str("Sunday"),
+        _ => {}
+    }
+}
+
+fn put_short_month(out: &mut String, m: u32)
+    ensures { out.new ≡ out.old ++ specs.short_month m }
+{
+    match m {
+        1 => out.push_str("Jan"),
+        2 => out.push_str("Feb"),
+        3 => out.push_str("Mar"),
+        4 => out.push_str("Apr"),
+        5 => out.push_str("May"),
+        6 => out.push_str("Jun"),
+        7 => out.push_str("Jul"),
+        8 => out.push_str("Aug"),
+        9 => out.push_str("Sep"),
+        10 => out.push_str("Oct"),
+        11 => out.push_str("Nov"),
+        12 => out.push_str("Dec"),
+        _ => {}
+    }
+}
+
+fn put_long_month(out: &mut String, m: u32)
+    ensures { out.new ≡ out.old ++ specs.long_month m }
+{
+    match m {
+        1 => out.push_str("January"),
+        2 => out.push_str("February"),
+        3 => out.push_str("March"),
+        4 => out.push_str("April"),
+        5 => out.push_str("May"),
+        6 => out.push_str("June"),
+        7 => out.push_str("July"),
+        8 => out.push_str("August"),
+        9 => out.push_str("September"),
+        10 => out.push_str("October"),
+        11 => out.push_str("November"),
+        12 => out.push_str("December"),
+        _ => {}
+    }
+}
+
+fn put_auto_fraction(out: &mut String, nano: u32)
+    ensures { out.new ≡ out.old ++ specs.auto_fraction nano }
+{
+    if nano == 0 {
+    } else if nano % 1_000_000 == 0 {
+        put(out, b'.');
+        put_fixed(out, 3, (nano / 1_000_000) as u64);
+    } else if nano % 1_000 == 0 {
+        put(out, b'.');
+        put_fixed(out, 6, (nano / 1_000) as u64);
+    } else {
+        put(out, b'.');
+        put_fixed(out, 9, nano as u64);
+    }
+}
+
+fn put_digits_fraction(out: &mut String, digit: u32, t: NaiveTime)
+    ensures { out.new ≡ out.old ++ specs.digits_fraction digit t }
+{
+    if digit == 51 {
+        put_fixed(out, 3, (t.frac / 1_000_000 % 1_000) as u64);
+    } else if digit == 54 {
+        put_fixed(out, 6, (t.frac / 1_000 % 1_000_000) as u64);
+    } else {
+        put_fixed(out, 9, (t.frac % 1_000_000_000) as u64);
+    }
+}
+
+#[inline(always)]
+fn size_of(east: i32) -> u32
+    requires { specs.InOffset east }
+    ensures { result ≡ magnitude east }
+    ensures range { result < 86400 }
+{
+    if east < 0 { (0 - east) as u32 } else { east as u32 }
+}
+
+#[inline(always)]
+fn put_sign_byte(out: &mut String, east: i32)
+    ensures { out.new ≡ out.old ++ [ specs.sign_byte east ] }
+{
+    if east < 0 { put(out, b'-') } else { put(out, b'+') }
+}
+
+fn put_zone_minutes(out: &mut String, colon: bool, east: i32)
+    requires { specs.InOffset east }
+    ensures { out.new ≡ out.old ++ specs.zone_minutes colon east }
+{
+    let size = size_of(east);
+    let rounded = (size + 30) / 60;
+    let minutes = if rounded <= 1439 { rounded } else { 1439 };
+    put_sign_byte(out, east);
+    put_digits2(out, minutes / 60);
+    if colon {
+        put(out, b':');
+    }
+    put_digits2(out, minutes % 60);
+}
+
+fn put_zone_seconds(out: &mut String, east: i32)
+    requires { specs.InOffset east }
+    ensures { out.new ≡ out.old ++ specs.zone_seconds east }
+{
+    let size = size_of(east);
+    put_sign_byte(out, east);
+    put_digits2(out, size / 3600);
+    put(out, b':');
+    put_digits2(out, size / 60 % 60);
+    put(out, b':');
+    put_digits2(out, size % 60);
+}
+
+fn put_zone_hours(out: &mut String, east: i32)
+    requires { specs.InOffset east }
+    ensures { out.new ≡ out.old ++ specs.zone_hours east }
+{
+    let size = size_of(east);
+    put_sign_byte(out, east);
+    put_digits2(out, size / 3600);
+}
+
+fn put_zone_name(out: &mut String, z: Zone)
+    ensures { out.new ≡ out.old ++ specs.zone_name z }
+{
+    if z.utc {
+        out.push_str("UTC");
+    } else {
+        let size = size_of(z.east);
+        put_sign_byte(out, z.east);
+        put_digits2(out, size / 3600);
+        put(out, b':');
+        put_digits2(out, size / 60 % 60);
+        if size % 60 != 0 {
+            put(out, b':');
+            put_digits2(out, size % 60);
+        }
+    }
+}
+
+pub(crate) fn put_date(out: &mut String, p: Day)
+    ensures { out.new ≡ out.old ++ specs.date_text p }
+{
+    put_iso_year(out, p.year);
+    put(out, b'-');
+    put_digits2(out, p.month);
+    put(out, b'-');
+    put_digits2(out, p.day);
+}
+
+pub(crate) fn put_time(out: &mut String, t: NaiveTime)
+    ensures { out.new ≡ out.old ++ specs.time_text t }
+{
+    put_digits2(out, t.secs / 3600);
+    put(out, b':');
+    put_digits2(out, t.secs / 60 % 60);
+    put(out, b':');
+    put_digits2(out, t.secs % 60 + t.frac / 1_000_000_000);
+    put_auto_fraction(out, t.frac % 1_000_000_000);
+}
+
+pub(crate) fn put_rfc3339(out: &mut String, p: Day, t: NaiveTime, east: i32)
+    requires { specs.InOffset east }
+    ensures { out.new ≡ out.old ++ specs.rfc3339 p t east }
+{
+    put_date(out, p);
+    put(out, b'T');
+    put_time(out, t);
+    put_zone_minutes(out, true, east);
+}
+
+#[inline(always)]
+fn hour12(h: u32) -> u32
+    ensures { result ≡ specs.hour12 h }
+{
+    if h % 12 == 0 { 12 } else { h % 12 }
+}
+
+fn put_hms(out: &mut String, t: NaiveTime)
+    ensures { out.new ≡ out.old ++ specs.hms t }
+{
+    put_two(out, 48, t.secs / 3600);
+    put(out, b':');
+    put_two(out, 48, t.secs / 60 % 60);
+    put(out, b':');
+    put_two(out, 48, t.secs % 60 + t.frac / 1_000_000_000);
+}
+
+fn put_am_pm(out: &mut String, t: NaiveTime, lower: bool)
+    ensures { out.new ≡ out.old ++ cond lower (specs.am_pm_lower t) (specs.am_pm t) }
+{
+    if t.secs / 3600 < 12 {
+        if lower { out.push_str("am") } else { out.push_str("AM") }
+    } else {
+        if lower { out.push_str("pm") } else { out.push_str("PM") }
+    }
+}
+
+/// The weekday of a day, from 0 for Monday.
+#[inline(always)]
+fn weekday_in(p: Day) -> u32
+    ensures { result ≡ specs.weekday_in p }
+    ensures range { result < 7 }
+{
+    p.days % 7
+}
+
+#[inline(always)]
+fn rem(v: i32, m: i32) -> u32
+    requires { pos 0 <ℤ m }
+    ensures { result ≡ modulo v (magnitude m) }
+{
+    v.rem_euclid(m) as u32
+}
+
+/// A number, by its letter and padding; false if the letter is none, or the part isn't there.
+fn put_numeric(out: &mut String, c: u32, pad: u32, date: Option<Day>, time: Option<NaiveTime>, zone: Option<Zone>) -> bool
+    ensures {
+        elim (specs.numeric c pad date time zone) [
+          | None ↦ result ≡ false
+          | Some text ↦ (result ≡ true) × (out.new ≡ out.old ++ text)
+        ]
+    }
+{
+    if c == 115 {
+        let Some(p) = date else { return false };
+        let Some(t) = time else { return false };
+        let east: i64 = match zone {
+            Some(z) => z.east as i64,
+            None => 0,
+        };
+        let stamp = (p.days as i64 - 96_558_794) * 86_400 + t.secs as i64 - east;
+        put_padded(out, pad, 9, stamp, false);
+        return true;
+    }
+    if c == 72 || c == 107 || c == 73 || c == 108 || c == 77 || c == 83 || c == 102 {
+        let Some(t) = time else { return false };
+        if c == 72 || c == 107 {
+            put_two(out, pad, t.secs / 3600);
+        } else if c == 73 || c == 108 {
+            put_two(out, pad, hour12(t.secs / 3600));
+        } else if c == 77 {
+            put_two(out, pad, t.secs / 60 % 60);
+        } else if c == 83 {
+            put_two(out, pad, t.secs % 60 + t.frac / 1_000_000_000);
+        } else {
+            put_padded(out, pad, 9, (t.frac % 1_000_000_000) as i64, false);
+        }
+        return true;
+    }
+    if !(c == 89 || c == 67 || c == 121 || c == 71 || c == 103 || c == 113 || c == 109 || c == 100 || c == 101
+        || c == 85 || c == 87 || c == 86 || c == 119 || c == 117 || c == 106)
+    {
+        return false;
+    }
+    let Some(p) = date else { return false };
+    if c == 89 {
+        put_year(out, pad, p.year);
+    } else if c == 67 {
+        put_two(out, pad, (p.year.div_euclid(100) as i64).rem_euclid(256) as u32);
+    } else if c == 121 {
+        put_two(out, pad, rem(p.year, 100));
+    } else if c == 71 {
+        put_year(out, pad, p.iso_year);
+    } else if c == 103 {
+        put_two(out, pad, rem(p.iso_year, 100));
+    } else if c == 113 {
+        put(out, b'0' + ((p.month - 1) / 3 + 1) as u8);
+    } else if c == 109 {
+        put_two(out, pad, p.month);
+    } else if c == 100 || c == 101 {
+        put_two(out, pad, p.day);
+    } else if c == 85 {
+        put_two(out, pad, (p.ordinal + 6 - (weekday_in(p) + 1) % 7) / 7);
+    } else if c == 87 {
+        put_two(out, pad, (p.ordinal + 6 - weekday_in(p)) / 7);
+    } else if c == 86 {
+        put_two(out, pad, p.iso_week % 256);
+    } else if c == 119 {
+        put(out, b'0' + ((weekday_in(p) + 1) % 7) as u8);
+    } else if c == 117 {
+        put(out, b'0' + (weekday_in(p) + 1) as u8);
+    } else {
+        put_padded(out, pad, 3, p.ordinal as i64, false);
+    }
+    true
+}
+
+#[inline(always)]
+fn default_pad(c: u32) -> u32
+    ensures { result ≡ specs.default_pad c }
+{
+    if c == 101 || c == 107 || c == 108 {
+        95
+    } else if c == 113 || c == 115 || c == 117 || c == 119 {
+        45
+    } else {
+        48
+    }
+}
+
+#[inline(always)]
+fn is_numeric(c: u32) -> bool
+    ensures { result ≡ specs.is_numeric c }
+{
+    c == 89 || c == 67 || c == 121 || c == 71 || c == 103 || c == 113 || c == 109 || c == 100 || c == 101
+        || c == 85 || c == 87 || c == 86 || c == 119 || c == 117 || c == 106 || c == 72 || c == 107 || c == 73
+        || c == 108 || c == 77 || c == 83 || c == 102 || c == 115
+}
+
+/// The items of one letter that are not numbers.
+fn put_named(out: &mut String, c: u32, date: Option<Day>, time: Option<NaiveTime>, zone: Option<Zone>) -> bool
+    ensures {
+        elim (specs.named c date time zone) [
+          | None ↦ result ≡ false
+          | Some text ↦ (result ≡ true) × (out.new ≡ out.old ++ text)
+        ]
+    }
+{
+    if c == 110 {
+        put(out, b'\n');
+        return true;
+    }
+    if c == 116 {
+        put(out, b'\t');
+        return true;
+    }
+    if c == 37 {
+        put(out, b'%');
+        return true;
+    }
+    if c == 122 || c == 90 {
+        let Some(z) = zone else { return false };
+        if c == 122 {
+            put_zone_minutes(out, false, z.east);
+        } else {
+            put_zone_name(out, z);
+        }
+        return true;
+    }
+    if c == 43 {
+        let Some(p) = date else { return false };
+        let Some(t) = time else { return false };
+        let Some(z) = zone else { return false };
+        put_rfc3339(out, p, t, z.east);
+        return true;
+    }
+    if c == 99 {
+        let Some(p) = date else { return false };
+        let Some(t) = time else { return false };
+        put_short_weekday(out, weekday_in(p));
+        put(out, b' ');
+        put_short_month(out, p.month);
+        put(out, b' ');
+        put_two(out, 95, p.day);
+        put(out, b' ');
+        put_hms(out, t);
+        put(out, b' ');
+        put_year(out, 48, p.year);
+        return true;
+    }
+    if c == 112 || c == 80 || c == 82 || c == 84 || c == 88 || c == 114 {
+        let Some(t) = time else { return false };
+        if c == 112 {
+            put_am_pm(out, t, false);
+        } else if c == 80 {
+            put_am_pm(out, t, true);
+        } else if c == 82 {
+            put_two(out, 48, t.secs / 3600);
+            put(out, b':');
+            put_two(out, 48, t.secs / 60 % 60);
+        } else if c == 84 || c == 88 {
+            put_hms(out, t);
+        } else {
+            put_two(out, 48, hour12(t.secs / 3600));
+            put(out, b':');
+            put_two(out, 48, t.secs / 60 % 60);
+            put(out, b':');
+            put_two(out, 48, t.secs % 60 + t.frac / 1_000_000_000);
+            put(out, b' ');
+            put_am_pm(out, t, false);
+        }
+        return true;
+    }
+    if !(c == 97 || c == 65 || c == 98 || c == 104 || c == 66 || c == 68 || c == 120 || c == 70 || c == 118) {
+        return false;
+    }
+    let Some(p) = date else { return false };
+    if c == 97 {
+        put_short_weekday(out, weekday_in(p));
+    } else if c == 65 {
+        put_long_weekday(out, weekday_in(p));
+    } else if c == 98 || c == 104 {
+        put_short_month(out, p.month);
+    } else if c == 66 {
+        put_long_month(out, p.month);
+    } else if c == 68 || c == 120 {
+        put_two(out, 48, p.month);
+        put(out, b'/');
+        put_two(out, 48, p.day);
+        put(out, b'/');
+        put_two(out, 48, rem(p.year, 100));
+    } else if c == 70 {
+        put_year(out, 48, p.year);
+        put(out, b'-');
+        put_two(out, 48, p.month);
+        put(out, b'-');
+        put_two(out, 48, p.day);
+    } else {
+        put_two(out, 95, p.day);
+        put(out, b'-');
+        put_short_month(out, p.month);
+        put(out, b'-');
+        put_year(out, 48, p.year);
+    }
+    true
+}
+
+/// One item, from the four bytes after its `%` (256 for none): how many bytes it takes.
+fn put_item(
+    out: &mut String,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    date: Option<Day>,
+    time: Option<NaiveTime>,
+    zone: Option<Zone>,
+) -> Option<usize>
+    ensures { specs.Puts (specs.item a b c d date time zone) result out.old out.new }
+    ensures ascii {
+        (k : ℕ) → result ≡ Some k
+        → ((k ≡ 1) × (a < 128)) ⊎ ((k ≡ 2) × (b < 128)) ⊎ ((k ≡ 3) × (c < 128)) ⊎ ((k ≡ 4) × (d < 128))
+    }
+{
+    if a == 45 || a == 48 || a == 95 {
+        if b < 128 && put_numeric(out, b, a, date, time, zone) { Some(2) } else { None }
+    } else if a == 58 {
+        let Some(z) = zone else { return None };
+        if b == 122 {
+            put_zone_minutes(out, true, z.east);
+            Some(2)
+        } else if b == 58 && c == 122 {
+            put_zone_seconds(out, z.east);
+            Some(3)
+        } else if b == 58 && c == 58 && d == 122 {
+            put_zone_hours(out, z.east);
+            Some(4)
+        } else {
+            None
+        }
+    } else if a == 46 {
+        let Some(t) = time else { return None };
+        if b == 102 {
+            put_auto_fraction(out, t.frac % 1_000_000_000);
+            Some(2)
+        } else if (b == 51 || b == 54 || b == 57) && c == 102 {
+            put(out, b'.');
+            put_digits_fraction(out, b, t);
+            Some(3)
+        } else {
+            None
+        }
+    } else if (a == 51 || a == 54 || a == 57) && b == 102 {
+        let Some(t) = time else { return None };
+        put_digits_fraction(out, a, t);
+        Some(2)
+    } else if a < 128 {
+        let ok = if is_numeric(a) {
+            put_numeric(out, a, default_pad(a), date, time, zone)
+        } else {
+            put_named(out, a, date, time, zone)
+        };
+        if ok { Some(1) } else { None }
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+pub(crate) fn byte_at(bytes: &[u8], i: usize) -> u32
+    ensures { result ≡ get_or bytes.now i 256 }
+{
+    if i < bytes.len() { bytes[i] as u32 } else { 256 }
+}
+
+/// The text of a format, or none if an item is wrong or needs a part that isn't there.
+pub(crate) fn write(fmt: &str, date: Option<Day>, time: Option<NaiveTime>, zone: Option<Zone>) -> Option<String>
+    ensures { result ≡ specs.formatted fmt.now date time zone }
+{
+    let mut out = String::new();
+    let mut rest: &str = fmt;
+    let mut j: usize = 0;
+    while j < rest.len() {
+        let bytes = rest.as_bytes();
+        if bytes[j] == b'%' {
+            let (lit, tail) = rest.split_at(j);
+            out.push_str(lit);
+            let t = tail.as_bytes();
+            let a = byte_at(t, 1);
+            let b = byte_at(t, 2);
+            let c = byte_at(t, 3);
+            let d = byte_at(t, 4);
+            let Some(k) = put_item(&mut out, a, b, c, d, date, time, zone) else { return None };
+            rest = tail.split_at(k + 1).1;
+            j = 0;
+        } else {
+            j += 1;
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+impl NaiveDate {
+    pub(crate) fn parts(self) -> Day
+        ensures { specs.DateOf self result }
+    {
+        let w = self.iso_week();
+        Day {
+            days: self.days(),
+            year: self.year(),
+            month: self.month(),
+            day: self.day(),
+            ordinal: self.ordinal(),
+            iso_year: w.year(),
+            iso_week: w.week(),
+        }
+    }
+
+    /// The date as the strftime items of `fmt` write it, or an error if an item is wrong or needs a time or an
+    /// offset, where the crate's `format` gives a text whose `Display` fails.
+    pub fn format(&self, fmt: &str) -> Result<String, std::fmt::Error>
+        ensures { specs.Shows self.now fmt.now None None (specs.ok_of result) }
+    {
+        match write(fmt, Some(self.parts()), None, None) {
+            Some(text) => Ok(text),
+            None => Err(std::fmt::Error),
+        }
+    }
+
+    /// `2001-02-03`, as the crate's `Display` writes a date: the year with its sign and at least four digits if it
+    /// is outside 0 to 9999.
+    pub fn to_string(&self) -> String
+        ensures { specs.DateText self.now result }
+    {
+        let mut out = String::new();
+        put_date(&mut out, self.parts());
+        out
+    }
+}
+
+impl NaiveTime {
+    /// The time as the strftime items of `fmt` write it, or an error if an item is wrong or needs a date or an
+    /// offset.
+    pub fn format(&self, fmt: &str) -> Result<String, std::fmt::Error>
+        ensures { specs.ok_of result ≡ specs.formatted fmt.now None (Some self.now) None }
+    {
+        match write(fmt, None, Some(*self), None) {
+            Some(text) => Ok(text),
+            None => Err(std::fmt::Error),
+        }
+    }
+
+    /// `04:05:06.007`, as the crate's `Display` writes a time: a leap second as the second 60, and three, six or
+    /// nine digits of the fraction, as many as it needs.
+    pub fn to_string(&self) -> String
+        ensures { result ≡ specs.time_text self.now }
+    {
+        let mut out = String::new();
+        put_time(&mut out, *self);
+        out
+    }
+}
+
+impl NaiveDateTime {
+    /// The date and time as the strftime items of `fmt` write them, or an error if an item is wrong or needs an
+    /// offset.
+    pub fn format(&self, fmt: &str) -> Result<String, std::fmt::Error>
+        ensures { specs.Shows self.now.date fmt.now (Some self.now.time) None (specs.ok_of result) }
+    {
+        match write(fmt, Some(self.date.parts()), Some(self.time), None) {
+            Some(text) => Ok(text),
+            None => Err(std::fmt::Error),
+        }
+    }
+
+    /// `2001-02-03 04:05:06.007`, as the crate's `Display` writes it.
+    pub fn to_string(&self) -> String
+        ensures { specs.DateTimeText self.now.date self.now.time result }
+    {
+        let mut out = String::new();
+        put_date(&mut out, self.date.parts());
+        put(&mut out, b' ');
+        put_time(&mut out, self.time);
+        out
+    }
+}
+
+impl<Tz: Offset> DateTime<Tz> {
+    pub(crate) fn zone(&self) -> Zone
+        ensures { (result.east ≡ Tz-Offset.east_of self.now.offset) × (result.utc ≡ Tz-Offset.utc_of self.now.offset) }
+    {
+        let offset = self.offset();
+        Zone { east: offset.fix().local_minus_utc(), utc: offset.is_utc() }
+    }
+
+    /// The local date and time. At the two ends of the range, where the local date falls a day outside it, that
+    /// day, as the crate goes on past its range.
+    pub(crate) fn local_parts(&self) -> (Day, NaiveTime)
+        ensures {
+            specs.LocalParts self.now.utc.date self.now.utc.time (Tz-Offset.east_of self.now.offset) result.0 result.1
+        }
+    {
+        let utc = self.naive_utc();
+        let fix = self.offset().fix();
+        match utc.checked_add_offset(fix) {
+            Some(local) => (local.date.parts(), local.time),
+            None => {
+                let secs = utc.time.secs as i64 + fix.east as i64;
+                let time = NaiveTime { secs: secs.rem_euclid(86_400) as u32, frac: utc.time.frac };
+                if secs < 0 {
+                    (Day { days: 93_501, year: -262_144, month: 12, day: 31, ordinal: 366, iso_year: -262_143, iso_week: 1 }, time)
+                } else {
+                    (Day { days: 191_585_031, year: 262_143, month: 1, day: 1, ordinal: 1, iso_year: 262_143, iso_week: 1 }, time)
+                }
+            }
+        }
+    }
+
+    /// The local date and time with the offset as the strftime items of `fmt` write them, or an error if an item
+    /// is wrong.
+    pub fn format(&self, fmt: &str) -> Result<String, std::fmt::Error>
+        ensures {
+            specs.MomentShows self.now.utc.date self.now.utc.time (Tz-Offset.east_of self.now.offset)
+              (Tz-Offset.utc_of self.now.offset) fmt.now (specs.ok_of result)
+        }
+    {
+        let (day, time) = self.local_parts();
+        match write(fmt, Some(day), Some(time), Some(self.zone())) {
+            Some(text) => Ok(text),
+            None => Err(std::fmt::Error),
+        }
+    }
+
+    /// `2001-02-03 04:05:06.007 +08:00`, as the crate's `Display` writes it: the local date and time, and the
+    /// offset, or `UTC`.
+    pub fn to_string(&self) -> String
+        ensures {
+            specs.MomentText self.now.utc.date self.now.utc.time (Tz-Offset.east_of self.now.offset)
+              (Tz-Offset.utc_of self.now.offset) result
+        }
+    {
+        let (day, time) = self.local_parts();
+        let mut out = String::new();
+        put_date(&mut out, day);
+        put(&mut out, b' ');
+        put_time(&mut out, time);
+        put(&mut out, b' ');
+        put_zone_name(&mut out, self.zone());
+        out
+    }
+
+    /// `2001-02-03T04:05:06.007+08:00`, as the crate's `to_rfc3339` writes the moment at its offset.
+    pub fn to_rfc3339(&self) -> String
+        ensures { specs.MomentRfc3339 self.now.utc.date self.now.utc.time (Tz-Offset.east_of self.now.offset) result }
+    {
+        let (day, time) = self.local_parts();
+        let mut out = String::with_capacity(32);
+        put_rfc3339(&mut out, day, time, self.zone().east);
+        out
+    }
+}

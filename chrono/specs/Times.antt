@@ -1,0 +1,49 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A time of day is its seconds since midnight and the nanoseconds after them. As in the crate, a leap second is kept
+-- as a second with 10^9 nanoseconds or more: 23:59:60.5 is the second 86399 and 1,500,000,000 nanoseconds. The
+-- constructors make one only in the second 59 of a minute; moved by an offset that isn't whole minutes, as in the
+-- crate, it can be in another second.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chrono.specs.Deltas use tdiv
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, magnitude, modulo, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+abbrev pub IsTime : (secs frac : ℕ) → Type 0
+IsTime secs frac = (secs < 86400) × (frac < 2000000000)
+
+-- Whether the hour, minute, second and nanosecond make a time: a nanosecond of 10^9 or more only in the second 59
+abbrev pub hms_ok : (h m s nano : ℕ) → Bool
+hms_ok h m s nano = ltb h 24 && ltb m 60 && ltb s 60 && ltb nano 2000000000 && (ltb nano 1000000000 || eqb s 59)
+
+abbrev pub secs_ok : (secs nano : ℕ) → Bool
+secs_ok secs nano = ltb secs 86400 && ltb nano 2000000000 && (ltb nano 1000000000 || eqb (secs % 60) 59)
+
+-- The time of day at so many nanoseconds after a midnight, which may be before 0, and the seconds of the whole days
+-- before it since that midnight
+abbrev pub moved : ℤ → ℕ
+moved t = modulo (floor_div t 1000000000) 86400
+
+abbrev pub moved_days : ℤ → ℤ
+moved_days t = floor_div (floor_div t 1000000000) 86400 *ℤ pos 86400
+
+-- The nanoseconds of a span after its whole seconds, with its sign
+abbrev pub sub_nanos : ℤ → ℤ
+sub_nanos d = d -ℤ tdiv d 1000000000 *ℤ pos 1000000000
+
+-- Where a move by `d` counts from. Out of a leap second, forward, it counts from the second 59; back, from the next
+-- second. A move that stays in the leap second keeps it.
+abbrev pub stays : (frac : ℕ) (d : ℤ) → Bool
+stays frac d =
+    leb_ℤ (pos 1000000000) (pos frac) && leb_ℤ (tdiv d 1000000000) (pos 0) && leb_ℤ (pos 0) (tdiv d 1000000000)
+    && ltb_ℤ (pos frac +ℤ sub_nanos d) (pos 2000000000)
+
+abbrev pub start : (secs frac : ℕ) (d : ℤ) → ℤ
+start secs frac d =
+    cond (ltb frac 1000000000) (pos (secs * 1000000000 + frac))
+      (cond (ltb_ℤ (tdiv d 1000000000) (pos 0)) (pos ((secs + 1) * 1000000000 + (frac - 1000000000)))
+        (pos (secs * 1000000000 + (frac - 1000000000))))

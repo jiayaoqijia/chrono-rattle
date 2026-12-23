@@ -1,0 +1,106 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The proleptic Gregorian calendar, with today's rule for leap years in every year (the year 0 is 1 BC). A date is
+-- the number of days since 1 January -262399.
+--
+-- The rules count years by their place: -262399 is 1, 0 is 262400, and 262142 is 524542. A place is the year plus
+-- 262400, and 262400 years are 656 times 400, so a year and its place are leap years together (`Laws.leap_place`).
+-- A date of the crate is from -262143 to 262142, at the places from 257 on; the places below are there so that the
+-- count starts at a whole number of 400 years.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
+from native.Bool use eqb
+from native.List use get_or, take
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- Years
+
+-- Every fourth year is a leap year, but of the years that end a century only every fourth one.
+abbrev pub is_leap : (year : ℕ) → Bool
+is_leap year = eqb (year % 4) 0 && (not (eqb (year % 100) 0) || eqb (year % 400) 0)
+
+-- A negative year is divided by a number exactly when its size is.
+abbrev pub is_leap_year : (year : ℤ) → Bool
+is_leap_year year = is_leap (magnitude year)
+
+-- The years that a date may have
+abbrev pub IsYear : ℤ → Type 0
+IsYear year = (negsuc 262142 ≤ℤ year) × (year ≤ℤ pos 262142)
+
+abbrev pub place : ℤ → ℕ
+place year = magnitude (year +ℤ pos 262400)
+
+-- ---- Months
+
+-- January to December
+abbrev pub month_lengths : (leap : Bool) → List ℕ
+month_lengths leap = [ 31, cond leap 29 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 ]
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (n ∷ rest) = n + sum rest
+
+abbrev pub year_length : (leap : Bool) → ℕ
+year_length leap = sum (month_lengths leap)
+
+-- The days of a month from 1 to 12
+abbrev pub month_length : (leap : Bool) (month : ℕ) → ℕ
+month_length leap month = get_or (month_lengths leap) (month - 1) 0
+
+-- The days of the year before the month
+abbrev pub before_month : (leap : Bool) (month : ℕ) → ℕ
+before_month leap month = sum (take (month - 1) (month_lengths leap))
+
+-- ---- Days
+
+-- The days of the first so many years from -262399 on
+abbrev pub days_in_years : ℕ → ℕ
+days_in_years zero = 0
+days_in_years (suc years) = days_in_years years + year_length (is_leap (suc years))
+
+-- The year at that place has that month, and the month has that day.
+abbrev pub IsDate : (place month day : ℕ) → Type 0
+IsDate place month day =
+    (1 ≤ place × place ≤ 524542) × (1 ≤ month × month ≤ 12) × (1 ≤ day × day ≤ month_length (is_leap place) month)
+
+-- The days from 1 January -262399 to that date
+abbrev pub day_number : (place month day : ℕ) → ℕ
+day_number place month day = days_in_years (place - 1) + before_month (is_leap place) month + (day - 1)
+
+-- The days from 1 January -262399 to the end of 262142
+abbrev pub all_days : ℕ
+all_days = 191585031
+
+-- The day is in that year, and is the so manieth day of it, counted from 1.
+abbrev pub IsInYear : (year : ℤ) (ordinal days : ℕ) → Type 0
+IsInYear year ordinal days =
+    IsYear year × (1 ≤ ordinal) × (ordinal ≤ year_length (is_leap (place year)))
+    × (days_in_years (place year - 1) + (ordinal - 1) ≡ days)
+
+-- The date of that day
+abbrev pub IsCalendarDate : (year : ℤ) (month day days : ℕ) → Type 0
+IsCalendarDate year month day days = IsYear year × IsDate (place year) month day × (day_number (place year) month day ≡ days)
+
+-- 0 is Monday and 6 Sunday. 1 January -262399 was a Monday, as 1 January 1 was, 656 times 400 years later.
+abbrev pub weekday_of : ℕ → ℕ
+weekday_of days = days % 7
+
+-- The first day of the crate, 1 January -262143
+abbrev pub first_day : ℕ
+first_day = 93502
+
+-- The day before 1 January 1, which `num_days_from_ce` counts as 0
+abbrev pub ce_base : ℕ
+ce_base = 95839631
+
+-- 1 January 1970
+abbrev pub epoch_day : ℕ
+epoch_day = 96558794
+
+-- The days of the crate
+abbrev pub InRange : ℕ → Type 0
+InRange days = (first_day ≤ days) × (days < all_days)

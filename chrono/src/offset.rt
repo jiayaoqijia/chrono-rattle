@@ -1,0 +1,115 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Offsets from UTC: `Utc` and `FixedOffset`.
+
+ghost { from RattleIntegers.Integer use neg_ℤ, ltb_ℤ };
+
+/// An offset from UTC of fewer than 86,400 seconds either way. A contract sees its seconds east of UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FixedOffset {
+    pub(crate) east: i32,
+
+    ghost is_known: { specs.InOffset east },
+}
+
+impl FixedOffset {
+    /// The offset so many seconds east of UTC, if they are fewer than 86,400 either way.
+    #[inline]
+    pub fn east_opt(secs: i32) -> Option<FixedOffset>
+        ensures {
+            elim result [
+              | Some o ↦ (specs.offset_ok secs ≡ true) × (o.east ≡ secs)
+              | None ↦ specs.offset_ok secs ≡ false
+            ]
+        }
+    {
+        if secs <= -86_400 || secs >= 86_400 {
+            return None;
+        }
+        Some(FixedOffset { east: secs })
+    }
+
+    /// The offset so many seconds west of UTC, if they are fewer than 86,400 either way.
+    #[inline]
+    pub fn west_opt(secs: i32) -> Option<FixedOffset>
+        ensures {
+            elim result [
+              | Some o ↦ (specs.offset_ok secs ≡ true) × (o.east ≡ neg_ℤ secs)
+              | None ↦ specs.offset_ok secs ≡ false
+            ]
+        }
+    {
+        if secs <= -86_400 || secs >= 86_400 {
+            return None;
+        }
+        Some(FixedOffset { east: -secs })
+    }
+
+    /// The seconds east of UTC.
+    #[inline]
+    pub fn local_minus_utc(&self) -> i32
+        ensures { result ≡ self.now.east }
+        ensures range { specs.InOffset result }
+    {
+        self.east
+    }
+
+    /// The seconds west of UTC.
+    #[inline]
+    pub fn utc_minus_local(&self) -> i32
+        ensures { result ≡ neg_ℤ self.now.east }
+    {
+        -self.east
+    }
+}
+
+/// UTC
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Utc;
+
+/// An offset that a `DateTime` keeps: `Utc` or `FixedOffset`.
+pub trait Offset: Copy {
+    ghost east_of: { Self → ℤ };
+
+    /// The offset as seconds east of UTC.
+    fn fix(&self) -> FixedOffset
+        ensures { result.east ≡ east_of self.now };
+
+    ghost utc_of: { Self → Bool };
+
+    /// Whether the offset's name is `UTC`, as `%Z` and `to_string` write it.
+    #[doc(hidden)]
+    fn is_utc(&self) -> bool
+        ensures { result ≡ utc_of self.now };
+}
+
+impl Offset for Utc {
+    ghost east_of = { λ _. pos 0 };
+    ghost utc_of = { λ _. true };
+
+    #[inline]
+    fn is_utc(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn fix(&self) -> FixedOffset {
+        FixedOffset { east: 0 }
+    }
+}
+
+impl Offset for FixedOffset {
+    ghost east_of = { λ o. o.east };
+    ghost utc_of = { λ _. false };
+
+    #[inline]
+    fn is_utc(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn fix(&self) -> FixedOffset {
+        *self
+    }
+}

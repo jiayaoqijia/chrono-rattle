@@ -1,0 +1,17 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The numbers of weekdays.
+
+from Prim.Native.Nat use ℕ
+from Rattle.chrono.types use Fri, Mon, Sat, Sun, Thu, Tue, Wed, weekday-Weekday as Weekday
+
+-- From 0 for Monday to 6
+abbrev pub from_monday : Weekday → ℕ
+from_monday Mon = 0
+from_monday Tue = 1
+from_monday Wed = 2
+from_monday Thu = 3
+from_monday Fri = 4
+from_monday Sat = 5
+from_monday Sun = 6

@@ -1,0 +1,39 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A date and time moved by a span, and the span between two of them, as the crate counts them across a leap second.
+
+from Prim.Native.Nat use ℕ
+from Rattle.chrono.specs.Deltas use tdiv
+from Rattle.chrono.specs.Times use moved, moved_days, start, stays, sub_nanos
+from Rattle.chrono.types use time-NaiveTime as NaiveTime
+from RattleIntegers.Integer use modulo, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, ◌&&◌
+from std.Path use ◌≡◌
+
+-- The seconds of the whole days that a move of the time by `d` nanoseconds passes
+abbrev pub rest_of : NaiveTime → ℤ → ℤ
+rest_of t d = cond (stays t.frac d) (pos 0) (moved_days (start t.secs t.frac d +ℤ d))
+
+-- `t2` is the time of day `d` nanoseconds after `t`. A move that stays in a leap second keeps it.
+abbrev pub Moves : (t : NaiveTime) (d : ℤ) (t2 : NaiveTime) → Type 0
+Moves t d t2 =
+    cond (stays t.frac d) ((t2.secs ≡ t.secs) × (pos t2.frac ≡ pos t.frac +ℤ sub_nanos d))
+      ((t2.secs ≡ moved (start t.secs t.frac d +ℤ d)) × (t2.frac ≡ modulo (start t.secs t.frac d +ℤ d) 1000000000))
+
+-- The days that the move passes
+abbrev pub days_passed : NaiveTime → ℤ → ℤ
+days_passed t d = tdiv (rest_of t d) 86400
+
+-- A leap second of the earlier time counts once, as in the crate.
+abbrev pub leap_step : (s1 f1 s2 f2 : ℕ) → ℤ
+leap_step s1 f1 s2 f2 =
+    cond (ltb s2 s1 && leb 1000000000 f2) (pos 1) (cond (ltb s1 s2 && leb 1000000000 f1) (neg_ℤ (pos 1)) (pos 0))
+
+-- The nanoseconds from the date `d2` at `t2` to the date `d1` at `t1`
+abbrev pub since : (d1 : ℕ) (t1 : NaiveTime) (d2 : ℕ) (t2 : NaiveTime) → ℤ
+since d1 t1 d2 t2 =
+    ((pos d1 -ℤ pos d2) *ℤ pos 86400 +ℤ pos t1.secs -ℤ pos t2.secs +ℤ leap_step t1.secs t1.frac t2.secs t2.frac)
+    *ℤ pos 1000000000
+    +ℤ (pos t1.frac -ℤ pos t2.frac)

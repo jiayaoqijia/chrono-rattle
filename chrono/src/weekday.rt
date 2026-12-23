@@ -1,0 +1,99 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The days of the week.
+
+/// A day of the week. A contract sees its number with `specs.from_monday`, from 0 for Monday to 6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+impl Weekday {
+    /// The day with that number of days after Monday, from 0 to 6.
+    #[inline]
+    pub(crate) fn from_days_after_monday(n: u32) -> Weekday
+        requires { n < 7 }
+        ensures { specs.from_monday result ≡ n }
+    {
+        match n {
+            0 => Weekday::Mon,
+            1 => Weekday::Tue,
+            2 => Weekday::Wed,
+            3 => Weekday::Thu,
+            4 => Weekday::Fri,
+            5 => Weekday::Sat,
+            _ => Weekday::Sun,
+        }
+    }
+
+    /// The days since the Monday before, from 0 to 6.
+    #[inline]
+    pub fn num_days_from_monday(self) -> u32
+        ensures { result ≡ specs.from_monday self }
+    {
+        match self {
+            Weekday::Mon => 0,
+            Weekday::Tue => 1,
+            Weekday::Wed => 2,
+            Weekday::Thu => 3,
+            Weekday::Fri => 4,
+            Weekday::Sat => 5,
+            Weekday::Sun => 6,
+        }
+    }
+
+    /// The days since the Sunday before, from 0 to 6.
+    #[inline]
+    pub fn num_days_from_sunday(self) -> u32
+        ensures { result ≡ (specs.from_monday self + 1) % 7 }
+    {
+        (self.num_days_from_monday() + 1) % 7
+    }
+
+    /// From 1 for Monday to 7 for Sunday.
+    #[inline]
+    pub fn number_from_monday(self) -> u32
+        ensures { result ≡ specs.from_monday self + 1 }
+    {
+        self.num_days_from_monday() + 1
+    }
+
+    /// From 1 for Sunday to 7 for Saturday.
+    #[inline]
+    pub fn number_from_sunday(self) -> u32
+        ensures { result ≡ (specs.from_monday self + 1) % 7 + 1 }
+    {
+        self.num_days_from_sunday() + 1
+    }
+
+    /// The day after.
+    #[inline]
+    pub fn succ(self) -> Weekday
+        ensures { specs.from_monday result ≡ (specs.from_monday self + 1) % 7 }
+    {
+        Weekday::from_days_after_monday((self.num_days_from_monday() + 1) % 7)
+    }
+
+    /// The day before.
+    #[inline]
+    pub fn pred(self) -> Weekday
+        ensures { specs.from_monday result ≡ (specs.from_monday self + 6) % 7 }
+    {
+        Weekday::from_days_after_monday((self.num_days_from_monday() + 6) % 7)
+    }
+
+    /// The days from `other` on to this day, from 0 to 6.
+    #[inline]
+    pub fn days_since(self, other: Weekday) -> u32
+        ensures { result ≡ (specs.from_monday self + 7 - specs.from_monday other) % 7 }
+    {
+        (self.num_days_from_monday() + 7 - other.num_days_from_monday()) % 7
+    }
+}

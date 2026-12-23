@@ -1,0 +1,381 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `format` writes: the format's bytes, with each `%` item replaced by its text, as the crate's strftime items
+-- write it. Texts are lists of bytes. An item that the format names wrong, or that needs a part the value doesn't
+-- have, such as an hour of a date or an offset of a time without one, makes the whole text none.
+
+from Prim.Native.Char use code
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Prim.Native.String as string
+from Prim.Native.String use String
+from Rattle.chrono.specs.Calendar use weekday_of
+from Rattle.chrono.specs.Dates use DayOf, IsoWeekOf, MonthOf, OrdinalOf, YearOf
+from Rattle.chrono.specs.Moments use offset_day, offset_secs, stamp
+from Rattle.chrono.types use format-Day as Day, format-Zone as Zone, time-NaiveTime as NaiveTime
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, min, ⊤
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, magnitude, modulo, pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub ascii : String → List ℕ
+ascii string.[] = []
+ascii (c string.∷ rest) = code c ∷ ascii rest
+
+-- ---- What the formatter is given
+
+-- The parts of a date: `days` is the day, and the rest are its proved parts.
+abbrev pub DateOf : (days : ℕ) → Day → Type 0
+DateOf days p =
+    (p.days ≡ days) × YearOf days p.year × MonthOf days p.month × DayOf days p.day × OrdinalOf days p.ordinal
+    × IsoWeekOf days p.iso_year p.iso_week
+
+abbrev pub hour_of : NaiveTime → ℕ
+hour_of t = t.secs / 3600
+
+abbrev pub minute_of : NaiveTime → ℕ
+minute_of t = t.secs / 60 % 60
+
+-- 60 in a leap second
+abbrev pub second_of : NaiveTime → ℕ
+second_of t = t.secs % 60 + t.frac / 1000000000
+
+abbrev pub nano_of : NaiveTime → ℕ
+nano_of t = t.frac % 1000000000
+
+-- ---- Numbers
+
+-- `width` digits of `n`, the first one first
+abbrev pub fixed : (width n : ℕ) → List ℕ
+fixed zero _ = []
+fixed (suc width) n = (48 + n / 10 ^ width % 10) ∷ fixed width n
+
+-- How many digits `n` has, if it is below 10^(k+1)
+abbrev pub width_of : (k n : ℕ) → ℕ
+width_of zero _ = 1
+width_of (suc k) n = cond (leb (10 ^ suc k) n) (suc (suc k)) (width_of k n)
+
+-- `n` in decimal, without zeros in front; this is right below 10^20.
+abbrev pub decimal : ℕ → List ℕ
+decimal n = fixed (width_of 19 n) n
+
+abbrev pub fill : (count byte : ℕ) → List ℕ
+fill zero _ = []
+fill (suc count) byte = byte ∷ fill count byte
+
+abbrev pub sign_of : (v : ℤ) (plus : Bool) → List ℕ
+sign_of v plus = cond (ltb_ℤ v (pos 0)) [ 45 ] (cond plus [ 43 ] [])
+
+-- A number as Rust's `{:0w$}`, `{:w$}` and `{}` write it, after `-`, `0` or `_`: the sign, if it is below 0 or
+-- `plus`, and the digits, with zeros after the sign or spaces before it up to `width` bytes.
+abbrev pub padded : (pad width : ℕ) (v : ℤ) (plus : Bool) → List ℕ
+padded pad width v plus =
+    cond (eqb pad 48)
+      (sign_of v plus ++ fill (width - length (sign_of v plus) - length (decimal (magnitude v))) 48 ++ decimal (magnitude v))
+      (cond (eqb pad 95)
+        (fill (width - length (sign_of v plus) - length (decimal (magnitude v))) 32 ++ sign_of v plus ++ decimal (magnitude v))
+        (sign_of v plus ++ decimal (magnitude v)))
+
+-- A number below 256 in two places, as the crate writes a byte: the tens digit is not checked.
+abbrev pub two : (pad v : ℕ) → List ℕ
+two pad v =
+    cond (eqb (v / 10) 0) (cond (eqb pad 45) [ 48 + v % 10 ] (cond (eqb pad 95) [ 32, 48 + v % 10 ] [ 48, 48 + v % 10 ]))
+      [ 48 + v / 10, 48 + v % 10 ]
+
+-- Four digits from 1000 to 9999, and else the sign and at least four digits if the year is outside 0 to 9999
+abbrev pub year_text : (pad : ℕ) (y : ℤ) → List ℕ
+year_text pad y =
+    cond (leb_ℤ (pos 1000) y && leb_ℤ y (pos 9999)) (fixed 4 (magnitude y))
+      (cond (leb_ℤ (pos 0) y && ltb_ℤ y (pos 10000)) (padded pad 4 y false) (padded pad 5 y true))
+
+-- ---- Names
+
+abbrev pub short_weekday : ℕ → List ℕ
+short_weekday n =
+    get_or [ ascii "Mon", ascii "Tue", ascii "Wed", ascii "Thu", ascii "Fri", ascii "Sat", ascii "Sun" ] n []
+
+abbrev pub long_weekday : ℕ → List ℕ
+long_weekday n =
+    get_or [
+      ascii "Monday", ascii "Tuesday", ascii "Wednesday", ascii "Thursday", ascii "Friday", ascii "Saturday",
+      ascii "Sunday"
+    ] n []
+
+abbrev pub short_month : ℕ → List ℕ
+short_month n =
+    get_or [
+      [], ascii "Jan", ascii "Feb", ascii "Mar", ascii "Apr", ascii "May", ascii "Jun", ascii "Jul", ascii "Aug",
+      ascii "Sep", ascii "Oct", ascii "Nov", ascii "Dec"
+    ] n []
+
+abbrev pub long_month : ℕ → List ℕ
+long_month n =
+    get_or [
+      [], ascii "January", ascii "February", ascii "March", ascii "April", ascii "May", ascii "June", ascii "July",
+      ascii "August", ascii "September", ascii "October", ascii "November", ascii "December"
+    ] n []
+
+-- ---- Fractions and offsets
+
+-- The nanoseconds as three, six or nine digits, as many as they need, after a `.`; nothing for none
+abbrev pub auto_fraction : ℕ → List ℕ
+auto_fraction nano =
+    cond (eqb nano 0) []
+      (cond (eqb (nano % 1000000) 0) (46 ∷ fixed 3 (nano / 1000000))
+        (cond (eqb (nano % 1000) 0) (46 ∷ fixed 6 (nano / 1000)) (46 ∷ fixed 9 nano)))
+
+-- `%3f`, `%6f` and `%9f`, with the digit's byte
+abbrev pub digits_fraction : (digit : ℕ) (t : NaiveTime) → List ℕ
+digits_fraction d t =
+    cond (eqb d 51) (fixed 3 (t.frac / 1000000 % 1000)) (cond (eqb d 54) (fixed 6 (t.frac / 1000 % 1000000)) (fixed 9 (nano_of t)))
+
+abbrev pub sign_byte : ℤ → ℕ
+sign_byte east = cond (ltb_ℤ east (pos 0)) 45 43
+
+abbrev pub digits2 : ℕ → List ℕ
+digits2 n = [ 48 + n / 10 % 10, 48 + n % 10 ]
+
+-- `%z` and `%:z`: the offset rounded to whole minutes, but never to 24:00
+abbrev pub zone_minutes : (colon : Bool) (east : ℤ) → List ℕ
+zone_minutes colon east =
+    sign_byte east ∷ digits2 (min ((magnitude east + 30) / 60) 1439 / 60)
+    ++ cond colon [ 58 ] [] ++ digits2 (min ((magnitude east + 30) / 60) 1439 % 60)
+
+-- `%::z`: hours, minutes and seconds
+abbrev pub zone_seconds : ℤ → List ℕ
+zone_seconds east =
+    sign_byte east ∷ digits2 (magnitude east / 3600) ++ [ 58 ] ++ digits2 (magnitude east / 60 % 60) ++ [ 58 ]
+    ++ digits2 (magnitude east % 60)
+
+-- `%:::z`: the whole hours
+abbrev pub zone_hours : ℤ → List ℕ
+zone_hours east = sign_byte east ∷ digits2 (magnitude east / 3600)
+
+-- The offset as the crate shows it: `UTC`, or the hours and minutes, and the seconds if there are any
+abbrev pub zone_name : Zone → List ℕ
+zone_name z =
+    cond z.utc (ascii "UTC")
+      (sign_byte z.east ∷ digits2 (magnitude z.east / 3600) ++ [ 58 ] ++ digits2 (magnitude z.east / 60 % 60)
+        ++ cond (eqb (magnitude z.east % 60) 0) [] ([ 58 ] ++ digits2 (magnitude z.east % 60)))
+
+-- ---- Dates and times as the crate writes them
+
+-- The year with four digits from 0 to 9999, and else with its sign and at least four digits
+abbrev pub iso_year : ℤ → List ℕ
+iso_year y = cond (leb_ℤ (pos 0) y && leb_ℤ y (pos 9999)) (fixed 4 (magnitude y)) (padded 48 5 y true)
+
+abbrev pub date_text : Day → List ℕ
+date_text p = iso_year p.year ++ [ 45 ] ++ digits2 p.month ++ [ 45 ] ++ digits2 p.day
+
+-- A leap second is the second 60.
+abbrev pub time_text : NaiveTime → List ℕ
+time_text t =
+    digits2 (hour_of t) ++ [ 58 ] ++ digits2 (minute_of t) ++ [ 58 ] ++ digits2 (second_of t) ++ auto_fraction (nano_of t)
+
+-- `%+` and `to_rfc3339`: 2001-02-03T04:05:06.007+08:00
+abbrev pub rfc3339 : Day → NaiveTime → ℤ → List ℕ
+rfc3339 p t east = date_text p ++ [ 84 ] ++ time_text t ++ zone_minutes true east
+
+-- ---- Items
+
+abbrev pub on_date : Option Day → (Day → List ℕ) → Option (List ℕ)
+on_date None _ = None
+on_date (Some p) f = Some (f p)
+
+abbrev pub on_time : Option NaiveTime → (NaiveTime → List ℕ) → Option (List ℕ)
+on_time None _ = None
+on_time (Some t) f = Some (f t)
+
+abbrev pub on_both : Option Day → Option NaiveTime → (Day → NaiveTime → List ℕ) → Option (List ℕ)
+on_both None _ _ = None
+on_both (Some _) None _ = None
+on_both (Some p) (Some t) f = Some (f p t)
+
+abbrev pub on_all : Option Day → Option NaiveTime → Option Zone → (Day → NaiveTime → Zone → List ℕ) → Option (List ℕ)
+on_all None _ _ _ = None
+on_all (Some _) None _ _ = None
+on_all (Some _) (Some _) None _ = None
+on_all (Some p) (Some t) (Some z) f = Some (f p t z)
+
+abbrev pub on_zone : Option Zone → (Zone → List ℕ) → Option (List ℕ)
+on_zone None _ = None
+on_zone (Some z) f = Some (f z)
+
+abbrev pub east_or_0 : Option Zone → ℤ
+east_or_0 None = pos 0
+east_or_0 (Some z) = z.east
+
+abbrev pub hour12 : ℕ → ℕ
+hour12 h = cond (eqb (h % 12) 0) 12 (h % 12)
+
+abbrev pub weekday_in : Day → ℕ
+weekday_in p = weekday_of p.days
+
+-- The numbers, by their letter and their padding: `-` none, `0` zeros, `_` spaces. A letter that isn't one of
+-- them gives none.
+abbrev pub numeric : (letter pad : ℕ) → Option Day → Option NaiveTime → Option Zone → Option (List ℕ)
+numeric c pad date time zone =
+    cond (eqb c 89) (on_date date (λ p. year_text pad p.year))
+    (cond (eqb c 67) (on_date date (λ p. two pad (modulo (floor_div p.year 100) 256)))
+    (cond (eqb c 121) (on_date date (λ p. two pad (modulo p.year 100)))
+    (cond (eqb c 71) (on_date date (λ p. year_text pad p.iso_year))
+    (cond (eqb c 103) (on_date date (λ p. two pad (modulo p.iso_year 100)))
+    (cond (eqb c 113) (on_date date (λ p. [ 48 + (p.month - 1) / 3 + 1 ]))
+    (cond (eqb c 109) (on_date date (λ p. two pad p.month))
+    (cond (eqb c 100 || eqb c 101) (on_date date (λ p. two pad p.day))
+    (cond (eqb c 85) (on_date date (λ p. two pad ((p.ordinal + 6 - (weekday_in p + 1) % 7) / 7)))
+    (cond (eqb c 87) (on_date date (λ p. two pad ((p.ordinal + 6 - weekday_in p) / 7)))
+    (cond (eqb c 86) (on_date date (λ p. two pad (p.iso_week % 256)))
+    (cond (eqb c 119) (on_date date (λ p. [ 48 + (weekday_in p + 1) % 7 ]))
+    (cond (eqb c 117) (on_date date (λ p. [ 48 + weekday_in p + 1 ]))
+    (cond (eqb c 106) (on_date date (λ p. padded pad 3 (pos p.ordinal) false))
+    (cond (eqb c 72 || eqb c 107) (on_time time (λ t. two pad (hour_of t)))
+    (cond (eqb c 73 || eqb c 108) (on_time time (λ t. two pad (hour12 (hour_of t))))
+    (cond (eqb c 77) (on_time time (λ t. two pad (minute_of t)))
+    (cond (eqb c 83) (on_time time (λ t. two pad (second_of t)))
+    (cond (eqb c 102) (on_time time (λ t. padded pad 9 (pos (nano_of t)) false))
+    (cond (eqb c 115) (on_both date time (λ p t. padded pad 9 (stamp p.days t.secs -ℤ east_or_0 zone) false))
+      None)))))))))))))))))))
+
+-- The padding that a number has without `-`, `0` or `_`
+abbrev pub default_pad : ℕ → ℕ
+default_pad c =
+    cond (eqb c 101 || eqb c 107 || eqb c 108) 95 (cond (eqb c 113 || eqb c 115 || eqb c 117 || eqb c 119) 45 48)
+
+abbrev pub is_numeric : ℕ → Bool
+is_numeric c =
+    eqb c 89 || eqb c 67 || eqb c 121 || eqb c 71 || eqb c 103 || eqb c 113 || eqb c 109 || eqb c 100 || eqb c 101
+    || eqb c 85 || eqb c 87 || eqb c 86 || eqb c 119 || eqb c 117 || eqb c 106 || eqb c 72 || eqb c 107 || eqb c 73
+    || eqb c 108 || eqb c 77 || eqb c 83 || eqb c 102 || eqb c 115
+
+abbrev pub hms : NaiveTime → List ℕ
+hms t = two 48 (hour_of t) ++ [ 58 ] ++ two 48 (minute_of t) ++ [ 58 ] ++ two 48 (second_of t)
+
+abbrev pub am_pm : NaiveTime → List ℕ
+am_pm t = cond (ltb (hour_of t) 12) (ascii "AM") (ascii "PM")
+
+abbrev pub am_pm_lower : NaiveTime → List ℕ
+am_pm_lower t = cond (ltb (hour_of t) 12) (ascii "am") (ascii "pm")
+
+-- The items of one letter that are not numbers
+abbrev pub named : (letter : ℕ) → Option Day → Option NaiveTime → Option Zone → Option (List ℕ)
+named c date time zone =
+    cond (eqb c 97) (on_date date (λ p. short_weekday (weekday_in p)))
+    (cond (eqb c 65) (on_date date (λ p. long_weekday (weekday_in p)))
+    (cond (eqb c 98 || eqb c 104) (on_date date (λ p. short_month p.month))
+    (cond (eqb c 66) (on_date date (λ p. long_month p.month))
+    (cond (eqb c 112) (on_time time am_pm)
+    (cond (eqb c 80) (on_time time am_pm_lower)
+    (cond (eqb c 68 || eqb c 120)
+      (on_date date (λ p. two 48 p.month ++ [ 47 ] ++ two 48 p.day ++ [ 47 ] ++ two 48 (modulo p.year 100)))
+    (cond (eqb c 70) (on_date date (λ p. year_text 48 p.year ++ [ 45 ] ++ two 48 p.month ++ [ 45 ] ++ two 48 p.day))
+    (cond (eqb c 82) (on_time time (λ t. two 48 (hour_of t) ++ [ 58 ] ++ two 48 (minute_of t)))
+    (cond (eqb c 84 || eqb c 88) (on_time time hms)
+    (cond (eqb c 114)
+      (on_time time (λ t. two 48 (hour12 (hour_of t)) ++ [ 58 ] ++ two 48 (minute_of t) ++ [ 58 ] ++ two 48 (second_of t)
+        ++ [ 32 ] ++ am_pm t))
+    (cond (eqb c 99)
+      (on_both date time (λ p t. short_weekday (weekday_in p) ++ [ 32 ] ++ short_month p.month ++ [ 32 ] ++ two 95 p.day
+        ++ [ 32 ] ++ hms t ++ [ 32 ] ++ year_text 48 p.year))
+    (cond (eqb c 118) (on_date date (λ p. two 95 p.day ++ [ 45 ] ++ short_month p.month ++ [ 45 ] ++ year_text 48 p.year))
+    (cond (eqb c 110) (Some [ 10 ])
+    (cond (eqb c 116) (Some [ 9 ])
+    (cond (eqb c 37) (Some [ 37 ])
+    (cond (eqb c 122) (on_zone zone (λ z. zone_minutes false z.east))
+    (cond (eqb c 90) (on_zone zone zone_name)
+    (cond (eqb c 43)
+      (on_all date time zone (λ p t z. rfc3339 p t z.east))
+      None))))))))))))))))))
+
+abbrev pub is_pad : ℕ → Bool
+is_pad c = eqb c 45 || eqb c 48 || eqb c 95
+
+abbrev pub with_used : ℕ → Option (List ℕ) → Option (List ℕ × ℕ)
+with_used _ None = None
+with_used k (Some text) = Some (text, k)
+
+-- One item, from the four bytes after its `%`, with 256 for no byte: its text and how many bytes it takes after the
+-- `%`, or none if it is wrong or needs what isn't there
+abbrev pub item : (a b c d : ℕ) → Option Day → Option NaiveTime → Option Zone → Option (List ℕ × ℕ)
+item a b c d date time zone =
+    cond (is_pad a) (cond (ltb b 128) (with_used 2 (numeric b a date time zone)) None)
+    (cond (eqb a 58)
+      (cond (eqb b 122) (with_used 2 (on_zone zone (λ z. zone_minutes true z.east)))
+      (cond (eqb b 58 && eqb c 122) (with_used 3 (on_zone zone (λ z. zone_seconds z.east)))
+      (cond (eqb b 58 && eqb c 58 && eqb d 122) (with_used 4 (on_zone zone (λ z. zone_hours z.east))) None)))
+    (cond (eqb a 46)
+      (cond (eqb b 102) (with_used 2 (on_time time (λ t. auto_fraction (nano_of t))))
+      (cond ((eqb b 51 || eqb b 54 || eqb b 57) && eqb c 102) (with_used 3 (on_time time (λ t. 46 ∷ digits_fraction b t)))
+        None))
+    (cond ((eqb a 51 || eqb a 54 || eqb a 57) && eqb b 102) (with_used 2 (on_time time (digits_fraction a)))
+    (cond (ltb a 128)
+      (with_used 1 (cond (is_numeric a) (numeric a (default_pad a) date time zone) (named a date time zone)))
+      None))))
+
+-- What writing an item did: nothing that counts if it is wrong, and else its text, and the bytes it took
+abbrev pub Puts : Option (List ℕ × ℕ) → Option ℕ → (old new : List ℕ) → Type 0
+Puts None result _ _ = result ≡ None
+Puts (Some r) result old new = (result ≡ Some r.1) × (new ≡ old ++ r.0)
+
+abbrev pub prepend : List ℕ → Option (List ℕ) → Option (List ℕ)
+prepend _ None = None
+prepend front (Some rest) = Some (front ++ rest)
+
+abbrev pub after_item : Option (List ℕ × ℕ) → (ℕ → Option (List ℕ)) → Option (List ℕ)
+after_item None _ = None
+after_item (Some r) f = prepend r.0 (f r.1)
+
+-- The text of a format, with enough fuel: the length of the format
+abbrev pub render : (fuel : ℕ) → List ℕ → Option Day → Option NaiveTime → Option Zone → Option (List ℕ)
+render zero _ _ _ _ = Some []
+render (suc _) [] _ _ _ = Some []
+render (suc n) (x ∷ s) date time zone =
+    cond (eqb x 37)
+      (after_item (item (get_or s 0 256) (get_or s 1 256) (get_or s 2 256) (get_or s 3 256) date time zone)
+        (λ k. render n (drop k s) date time zone))
+      (prepend [ x ] (render n s date time zone))
+
+abbrev pub formatted : (format : List ℕ) → Option Day → Option NaiveTime → Option Zone → Option (List ℕ)
+formatted format date time zone = render (length format) format date time zone
+
+-- What `format` gives: the text, or none for an error
+abbrev pub ok_of : {E : Type 0} → Result (List ℕ) E → Option (List ℕ)
+ok_of (Ok text) = Some text
+ok_of (Err _) = None
+
+-- The text of a format for a day, with the day's parts
+abbrev pub Shows : (days : ℕ) (format : List ℕ) → Option NaiveTime → Option Zone → Option (List ℕ) → Type 0
+Shows days format time zone text = (p : Day) × DateOf days p × (text ≡ formatted format (Some p) time zone)
+
+abbrev pub DateText : (days : ℕ) → List ℕ → Type 0
+DateText days text = (p : Day) × DateOf days p × (text ≡ date_text p)
+
+abbrev pub DateTimeText : (days : ℕ) (t : NaiveTime) → List ℕ → Type 0
+DateTimeText days t text = (p : Day) × DateOf days p × (text ≡ date_text p ++ [ 32 ] ++ time_text t)
+
+-- ---- Moments
+
+-- The local date and time of a moment at `days` and `time` in UTC, `east` seconds east of it, when the local date is
+-- in the range. At its two ends it may be a day outside, and nothing is said.
+abbrev pub LocalParts : (days : ℕ) (time : NaiveTime) (east : ℤ) → Day → NaiveTime → Type 0
+LocalParts days time east p t =
+    elim (offset_day days time.secs east) [
+      | None ↦ ⊤
+      | Some local ↦ DateOf local p × (t.secs ≡ offset_secs time.secs east) × (t.frac ≡ time.frac)
+    ]
+
+abbrev pub MomentShows : (days : ℕ) (time : NaiveTime) (east : ℤ) (utc : Bool) (format : List ℕ) → Option (List ℕ) → Type 0
+MomentShows days time east utc format text =
+    (p : Day) × (t : NaiveTime) × (z : Zone) × LocalParts days time east p t × (z.east ≡ east) × (z.utc ≡ utc)
+    × (text ≡ formatted format (Some p) (Some t) (Some z))
+
+abbrev pub MomentText : (days : ℕ) (time : NaiveTime) (east : ℤ) (utc : Bool) → List ℕ → Type 0
+MomentText days time east utc text =
+    (p : Day) × (t : NaiveTime) × (z : Zone) × LocalParts days time east p t × (z.east ≡ east) × (z.utc ≡ utc)
+    × (text ≡ date_text p ++ [ 32 ] ++ time_text t ++ [ 32 ] ++ zone_name z)
+
+abbrev pub MomentRfc3339 : (days : ℕ) (time : NaiveTime) (east : ℤ) → List ℕ → Type 0
+MomentRfc3339 days time east text = (p : Day) × (t : NaiveTime) × LocalParts days time east p t × (text ≡ rfc3339 p t east)

@@ -1,0 +1,55 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! RFC 3339: reading a moment back. `parse_from_rfc3339` is proved to give back the instant and the offset of every
+//! text that `to_rfc3339` writes for the years 0 to 9999 at whole-minute offsets; what it does with other texts is
+//! checked against the crate by the tests.
+
+use crate::datetime::DateTime;
+use crate::offset::FixedOffset;
+
+ghost { from RattleIntegers.Integer use modulo };
+
+/// Why a text is not a moment, as the crate sorts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    /// A field's value is out of its range: the date, the time or the offset.
+    OutOfRange,
+    /// A byte that the format doesn't allow there.
+    Invalid,
+    /// The fields don't agree, or make no date or time.
+    Impossible,
+    /// The fields are too few for the date or time.
+    NotEnough,
+    /// The text ends too early.
+    TooShort,
+    /// There is more text after the value.
+    TooLong,
+    /// The format has an item that is wrong.
+    BadFormat,
+}
+
+impl DateTime<FixedOffset> {
+    /// The moment that the text writes as RFC 3339, as the crate reads it: `YYYY-MM-DD`, `T`, `t` or a space,
+    /// `hh:mm:ss` with the second 60 for a leap second, an optional `.` and digits, and `Z`, `z` or a signed `hh:mm`.
+    ///
+    /// It reads back what `to_rfc3339` writes, for a moment whose offset is whole minutes and whose local year is
+    /// from 0 to 9999: the moment `days` and `time` in UTC, `east` seconds east, shown as the local date `p` and
+    /// time `t`.
+    pub fn parse_from_rfc3339(text: &str) -> Result<DateTime<FixedOffset>, ParseError>
+        ensures round_trip {
+            (days : ℕ) (time : types.time-NaiveTime) (east : ℤ) (p : types.format-Day) (t : types.time-NaiveTime)
+            (local : ℕ) → specs.InRange days → (time.secs < 86400) → specs.secs_ok time.secs time.frac ≡ true
+            → specs.InOffset east → (modulo east 60 ≡ 0) → specs.offset_day days time.secs east ≡ Some local
+            → specs.DateOf local p → (t.secs ≡ specs.offset_secs time.secs east) → (t.frac ≡ time.frac)
+            → (pos 0 ≤ℤ p.year) → (p.year ≤ℤ pos 9999) → text.now ≡ specs.rfc3339 p t east
+            → elim result [
+                | Ok m ↦ (m.utc.date ≡ days) × (m.utc.time.secs ≡ time.secs) × (m.utc.time.frac ≡ time.frac)
+                    × (m.offset.east ≡ east)
+                | Err _ ↦ ⊥
+              ]
+        }
+    {
+        crate::parse::read_rfc3339(text.as_bytes())
+    }
+}

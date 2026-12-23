@@ -1,0 +1,249 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The packed date against the calendar.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Dates ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chrono.crate.needs use
+    date-impl-NaiveDate-MAX-invariant_of-result-goal, date-impl-NaiveDate-days-returns-clause-range-goal,
+    date-impl-NaiveDate-days-returns-goal, date-impl-NaiveDate-from_days-at-requires-goal,
+    date-impl-NaiveDate-leap_year-returns-goal, date-impl-NaiveDate-md-month_day-requires-goal,
+    date-impl-NaiveDate-md-returns-goal, date-impl-NaiveDate-ordinal-returns-goal,
+    date-impl-NaiveDate-weekday-returns-goal, date-month_day-returns-clause-before-goal,
+    date-impl-NaiveDate-add_days-returns-then-days-gt-goal, date-impl-NaiveDate-add_days-returns-then-moved-length-goal,
+    date-impl-NaiveDate-checked_sub_days-returns-then-days-gt191585031-goal,
+    date-impl-NaiveDate-iso_week-returns-then-day-end-goal, date-impl-NaiveDate-add_months-returns-goal,
+    date-impl-PartialEq-for-NaiveDate-eq-returns-goal, date-impl-PartialOrd-for-NaiveDate-partial_cmp-returns-goal,
+    date-impl-Ord-for-NaiveDate-cmp-returns-goal
+from Rattle.chrono.specs.Calendar use before_month, day_number, days_in_years, is_leap, month_length, place, year_length
+from Rattle.chrono.specs.Dates use days_of, months_later, ordinal_of, place_of, week_one, year_at
+from Rattle.chrono.specs.Laws.Calendar use year_end, date_below, january, march, month_end, year_length_is, years_are, years_grow
+from Rattle.chrono.specs.Laws.Packed use
+    cmp_packed, eq_packed, md_packed, months_split, fast_move, shift_far, shift_some, leap_bit, length_most, max_packed, ordinal_packed, packed_range, place_year, weekday_bits, year_packed, year_year
+from Rattle.chrono.specs.Laws.Years use leap_place
+from RattleIntegers.Integer use magnitude, ◌/ℤ◌, ◌%ℤ◌, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleGenerated.Prelude use Some, min
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub date-impl-NaiveDate-MAX-invariant_of-result {𝓁} : date-impl-NaiveDate-MAX-invariant_of-result-goal {𝓁}
+date-impl-NaiveDate-MAX-invariant_of-result _ = record { is_known = max_packed }
+
+pub date-impl-NaiveDate-ordinal-returns {𝓁} : date-impl-NaiveDate-ordinal-returns-goal {𝓁}
+date-impl-NaiveDate-ordinal-returns known =
+    rw known.fields_of-self.is (ordinal_packed known.fields_of-self.yof known.invariant_of-self.is_known)
+
+pub date-impl-NaiveDate-leap_year-returns {𝓁} : date-impl-NaiveDate-leap_year-returns-goal {𝓁}
+date-impl-NaiveDate-leap_year-returns known =
+    let y = known.fields_of-self.yof in
+    let it = known.invariant_of-self.is_known in
+    let p = place_of y in
+    rw known.fields_of-self.is
+      ( year_at p, year_packed y it
+      , leap_bit y it ∙ ap is_leap (sym (place_year p (omega only it.0))) ∙ sym (leap_place (year_at p) (year_year p it.0 it.1)) )
+
+pub date-impl-NaiveDate-days-returns {𝓁} : date-impl-NaiveDate-days-returns-goal {𝓁}
+date-impl-NaiveDate-days-returns known =
+    let it = known.invariant_of-self.is_known in
+    rw known.fields_of-self.is (grind (it.2, known.days_to.ensures.value))
+
+pub date-impl-NaiveDate-days-returns-clause-range {𝓁} : date-impl-NaiveDate-days-returns-clause-range-goal {𝓁}
+date-impl-NaiveDate-days-returns-clause-range known =
+    let it = known.invariant_of-self.is_known in
+    let r = packed_range known.fields_of-self.yof it in
+    let e : known.days_to.result + (known.fields_of-self.yof % 8192 / 16) - 1 ≡ days_of known.fields_of-self.yof =
+      grind (it.2, known.days_to.ensures.value) in
+    grind (r, e)
+
+pub date-impl-NaiveDate-weekday-returns {𝓁} : date-impl-NaiveDate-weekday-returns-goal {𝓁}
+date-impl-NaiveDate-weekday-returns known =
+    rw known.fields_of-self.is
+      (known.from_days_after_monday.ensures.value ∙ weekday_bits known.fields_of-self.yof known.invariant_of-self.is_known)
+
+pub date-impl-NaiveDate-md-month_day-requires {𝓁} : date-impl-NaiveDate-md-month_day-requires-goal {𝓁}
+date-impl-NaiveDate-md-month_day-requires known =
+    let y = known.fields_of-self.yof in
+    let it = known.invariant_of-self.is_known in
+    rw (leap_bit y it) (it.2, it.3)
+
+pub date-impl-NaiveDate-md-returns {𝓁} : date-impl-NaiveDate-md-returns-goal {𝓁}
+date-impl-NaiveDate-md-returns known =
+    let y = known.fields_of-self.yof in
+    let it = known.invariant_of-self.is_known in
+    let p = place_of y in
+    let e : place (year_at p) ≡ p = place_year p (omega only it.0) in
+    let r = known.month_day.result in
+    let v = rw (leap_bit y it) at known.month_day.ensures.value in
+    let b = rw (leap_bit y it) at known.month_day.ensures.before in
+    rw known.fields_of-self.is
+      ( year_at p
+      , ( year_year p it.0 it.1
+        , ( (omega only (e, it.0), omega only (e, it.1)), (v.0, v.1)
+          , (v.2, subst (λ q. r.1 ≤ month_length (is_leap q) r.0) (sym e) v.3) )
+        , ap (λ q. day_number q r.0 r.1) e ∙ grind (b, it.2) ) )
+
+pub date-month_day-returns-clause-before {𝓁} : date-month_day-returns-clause-before-goal {𝓁}
+date-month_day-returns-clause-before known =
+    let leap = known.args.leap in
+    let o = known.args.ordinal in
+    let len = year_length_is leap in
+    let one = length_most leap in
+    let late : known.late.result ≡ 59 + cond leap 1 0 = grind (known.late.is) in
+    elim known.if-i-late.branch [
+      | inl way ↦
+          let d = known.i.result - known.late.result in
+          let m = march leap d (omega (way.if-i-late.is, known.i.is, late, known.requires, len, one)) in
+          rw (way.value-is, way.parts.is) (grind (m.3, late, known.i.is, way.if-i-late.is, known.requires))
+      | inr way ↦
+          let d = known.i.result + 306 in
+          let m = january leap d omega (omega (way.if-i-late.is, known.i.is, late, known.requires, len, one)) in
+          rw (way.value-is, way.parts.is) (grind (m.3, known.i.is, known.requires))
+    ]
+
+pub date-impl-NaiveDate-from_days-at-requires {𝓁} : date-impl-NaiveDate-from_days-at-requires-goal {𝓁}
+date-impl-NaiveDate-from_days-at-requires known =
+    let c = known.civil-place.result in
+    let real = known.civil-place.ensures.value in
+    let below = date_below c.0 c.1 c.2 real in
+    let first : days_in_years 256 ≡ 93502 = years_are 256 in
+    let cases : (257 ≤ c.0) ⊎ (c.0 ≤ 256) = omega in
+    let low : 257 ≤ c.0 = elim cases [
+      | inl ok ↦ ok
+      | inr small ↦ absurd (omega (years_grow c.0 256 small, below.0, first, known.civil-place.ensures.number, known.requires))
+    ] in
+    let ends = month_end (is_leap c.0) c.1 real.1.0 real.1.1 in
+    let len = year_length_is (is_leap c.0) in
+    let bm : known.before_month.result ≡ before_month (is_leap c.0) c.1 = grind (known.before_month.ensures.value, known.is_leap.ensures.value) in
+    (low, real.0.1, omega (known.ordinal.is, real.2), grind (known.ordinal.is, bm, ends.0, ends.1, real.2, len))
+
+pub date-impl-NaiveDate-add_days-returns-then-days-gt {𝓁} : date-impl-NaiveDate-add_days-returns-then-days-gt-goal {𝓁}
+date-impl-NaiveDate-add_days-returns-then-days-gt known =
+    let r = packed_range known.fields_of-self.yof known.invariant_of-self.is_known in
+    rw known.fields_of-self.is (sym (shift_far (days_of known.fields_of-self.yof) known.args.days r
+      (elim known.after-if-days-lt-2.branch [
+        | inl way ↦ inl way.if-days-lt.is
+        | inr way ↦ inr way.if-days-gt.is
+      ])))
+
+pub date-impl-NaiveDate-add_days-returns-then-moved-length {𝓁} : date-impl-NaiveDate-add_days-returns-then-moved-length-goal {𝓁}
+date-impl-NaiveDate-add_days-returns-then-moved-length known =
+    let y = known.fields_of-self.yof in
+    let it = known.invariant_of-self.is_known in
+    let p = place_of y in
+    let o = positive_part known.moved.result in
+    let lb = leap_bit y it in
+    let len = year_length_is (is_leap p) in
+    let longest : pos (year_length (is_leap p)) ≡ known.if-yof-lt8.length =
+      elim known.if-yof-lt8.branch [
+        | inl way ↦ grind (integers, way.length-is, way.if-yof-lt8.is, lb, len)
+        | inr way ↦ grind (integers, way.length-is, way.if-yof-lt8.is, lb, len)
+      ] in
+    let one : 1 ≤ o = grind (integers, known.if-moved-ge1.is) in
+    let most : o ≤ year_length (is_leap p) = grind (integers, known.if-moved-length.is, longest) in
+    let f = fast_move y o it one most in
+    let oe : known.ordinal.result ≡ ordinal_of y = grind (known.ordinal.is) in
+    let n = y - ordinal_of y * 16 + o * 16 in
+    let same : known.fields_of-self.yof - known.ordinal.result * 16 + positive_part known.moved.result * 16 ≡ n =
+      ap (λ q. y - q * 16 + o * 16) oe in
+    let moved : pos o ≡ pos known.ordinal.result +ℤ known.args.days = grind (integers, known.moved.is, known.if-moved-ge1.is) in
+    let total : pos (days_of y) +ℤ known.args.days ≡ pos (days_of n) = grind (integers, f.1, moved, oe) in
+    rw (known.fields_of-self.is, same) (sym (shift_some (days_of y) (days_of n) known.args.days (packed_range n f.0) total))
+
+pub date-impl-NaiveDate-checked_sub_days-returns-then-days-gt191585031 {𝓁} :
+    date-impl-NaiveDate-checked_sub_days-returns-then-days-gt191585031-goal {𝓁}
+date-impl-NaiveDate-checked_sub_days-returns-then-days-gt191585031 known =
+    let r = packed_range known.fields_of-self.yof known.invariant_of-self.is_known in
+    rw known.fields_of-self.is (sym (shift_far (days_of known.fields_of-self.yof) (pos 0 -ℤ pos known.args.days.field-0) r
+      (inl (grind (integers, known.if-days-gt191585031.is)))))
+
+pub date-impl-NaiveDate-iso_week-returns-then-day-end {𝓁} : date-impl-NaiveDate-iso_week-returns-then-day-end-goal {𝓁}
+date-impl-NaiveDate-iso_week-returns-then-day-end known =
+    let y = known.fields_of-self.yof in
+    let it = known.invariant_of-self.is_known in
+    let p = known.place.result in
+    let pe : p ≡ place_of y = grind (known.place.is) in
+    let lb = leap_bit y it in
+    let len = year_length_is (is_leap p) in
+    let length : known.if-yof-lt8.value ≡ year_length (is_leap p) =
+      elim known.if-yof-lt8.branch [
+        | inl way ↦ grind (way.value-is, way.if-yof-lt8.is, lb, len, pe)
+        | inr way ↦ grind (way.value-is, way.if-yof-lt8.is, lb, len, pe)
+      ] in
+    let e : place (pos p -ℤ pos 262399) ≡ p + 1 = grind (integers, pe, it.0) in
+    let a = years_are (p - 1) in
+    let b = years_are p in
+    let c = years_are (p + 1) in
+    let start : known.days_to-start.result ≡ days_in_years (p - 1) = known.days_to-start.ensures.value in
+    let ends : days_in_years (p - 1) + year_length (is_leap p) ≡ days_in_years p = year_end p (omega (pe, it.0)) in
+    let o : known.fields_of-self.yof % 8192 / 16 ≤ year_length (is_leap p) = grind (it.3, pe) in
+    let de : known.day.result ≡ days_of y = grind (known.day.is, start, pe, it.2) in
+    let at_one : week_one (p + 1) ≤ days_of y =
+      grind (known.if-day-end.is, known.end.is, length, start, ends, de) in
+    let below : days_of y < week_one (p + 1 + 1) =
+      grind (known.day.is, start, ends, o, a, b, c, it.2, de) in
+    let week : (days_of y - week_one (p + 1)) / 7 + 1 ≡ 1 =
+      grind (known.day.is, start, ends, o, at_one, b, it.2, de) in
+    rw known.fields_of-self.is
+      ( grind (integers, pe, it.0, it.1), grind (integers, pe, it.0, it.1)
+      , subst (λ q. week_one q ≤ days_of y) (sym e) at_one
+      , subst (λ q. days_of y < week_one (q + 1)) (sym e) below
+      , sym (subst (λ q. (days_of y - week_one q) / 7 + 1 ≡ 1) (sym e) week) )
+
+pub date-impl-NaiveDate-add_months-returns {𝓁} : date-impl-NaiveDate-add_months-returns-goal {𝓁}
+date-impl-NaiveDate-add_months-returns known =
+    let y = known.fields_of-self.yof in
+    let it = known.invariant_of-self.is_known in
+    let p = place_of y in
+    let pe : known.place.result ≡ p = grind (known.place.is) in
+    let le : known.leap.result ≡ is_leap p = known.leap.is ∙ leap_bit y it in
+    let r = known.month_day-month.result in
+    let v = rw le at known.month_day-month.ensures.value in
+    let b = rw le at known.month_day-month.ensures.before in
+    let here = md_packed y r.0 r.1 it v.0 v.1 v.2 v.3 (grind (b)) in
+    let t = known.target.result in
+    let te : t ≡ pos (p * 12 + (r.0 - 1)) +ℤ known.args.months = grind (integers, known.target.is, pe, v.0) in
+    let nonneg : pos 0 ≤ℤ t = grind (integers, known.if-target-lt.is) in
+    let sp = months_split t nonneg in
+    let p2 : known.place-2.result ≡ magnitude t / 12 = known.place-2.is ∙ sp.0 in
+    let m2 : known.month.result ≡ magnitude t % 12 + 1 = grind (known.month.is, sp.1) in
+    let len : known.length.result ≡ month_length (is_leap (magnitude t / 12)) (magnitude t % 12 + 1) =
+      grind (known.length.is, known.month_length.ensures.value, known.is_leap-leap.ensures.value, p2, m2) in
+    let day : known.if-day-length.day ≡ min r.1 (month_length (is_leap (magnitude t / 12)) (magnitude t % 12 + 1)) =
+      elim known.if-day-length.branch [
+        | inl way ↦ grind (way.day-is, way.if-day-length.is, len)
+        | inr way ↦ grind (way.day-is, way.if-day-length.is, len)
+      ] in
+    let bm : known.before_month.result ≡ before_month (is_leap (magnitude t / 12)) (magnitude t % 12 + 1) =
+      grind (known.before_month.ensures.value, known.is_leap-leap.ensures.value, p2, m2) in
+    let value : known.at.result ≡ day_number (magnitude t / 12) (magnitude t % 12 + 1)
+        (min r.1 (month_length (is_leap (magnitude t / 12)) (magnitude t % 12 + 1))) =
+      grind (known.at.ensures.value, p2, bm, day, v.2) in
+    let inside : months_later p r.0 r.1 known.args.months
+        ≡ Some (day_number (magnitude t / 12) (magnitude t % 12 + 1)
+          (min r.1 (month_length (is_leap (magnitude t / 12)) (magnitude t % 12 + 1)))) =
+      grind (integers, te, known.if-target-lt.is, known.if-target-gt.is) in
+    rw known.fields_of-self.is (p, r.0, r.1, here.0, here.1, ap Some value ∙ sym inside)
+
+pub date-impl-PartialEq-for-NaiveDate-eq-returns {𝓁} : date-impl-PartialEq-for-NaiveDate-eq-returns-goal {𝓁}
+date-impl-PartialEq-for-NaiveDate-eq-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is)
+      (eq_packed known.fields_of-self.yof known.fields_of-other.yof known.invariant_of-self.is_known
+        known.invariant_of-other.is_known)
+
+pub date-impl-Ord-for-NaiveDate-cmp-returns {𝓁} : date-impl-Ord-for-NaiveDate-cmp-returns-goal {𝓁}
+date-impl-Ord-for-NaiveDate-cmp-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is)
+      (known.cmp.ensures.value ∙ cmp_packed known.fields_of-self.yof known.fields_of-other.yof
+        known.invariant_of-self.is_known known.invariant_of-other.is_known)
+
+pub date-impl-PartialOrd-for-NaiveDate-partial_cmp-returns {𝓁} : date-impl-PartialOrd-for-NaiveDate-partial_cmp-returns-goal {𝓁}
+date-impl-PartialOrd-for-NaiveDate-partial_cmp-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is)
+      (ap Some (known.cmp.ensures.value ∙ cmp_packed known.fields_of-self.yof known.fields_of-other.yof
+        known.invariant_of-self.is_known known.invariant_of-other.is_known))

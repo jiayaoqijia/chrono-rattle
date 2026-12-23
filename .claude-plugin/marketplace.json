@@ -1,0 +1,15 @@
+{
+  "name": "chrono-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use chrono-rattle, proved dates and times for Rattle after the Rust crate chrono: the proleptic Gregorian calendar, spans, offsets, timestamps and RFC 3339.",
+  "plugins": [
+    {
+      "name": "chrono-rattle",
+      "source": "./",
+      "description": "Use chrono-rattle, proved dates and times for Rattle after the Rust crate chrono: the proleptic Gregorian calendar, spans, offsets, timestamps and RFC 3339."
+    }
+  ]
+}

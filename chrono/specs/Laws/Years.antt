@@ -1,0 +1,36 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Years and their places.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.chrono.specs.Calendar use IsCalendarDate, IsYear, is_leap, is_leap_year, place
+from Rattle.chrono.specs.Laws.Calendar use one_date
+from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Two years with one place are the same.
+pub year_one : (a b : ℤ) → IsYear a → IsYear b → place a ≡ place b → a ≡ b
+year_one a b year year' same = grind integers
+
+-- A day has one date.
+pub calendar_one : (y y' : ℤ) (m d m' d' n : ℕ) → IsCalendarDate y m d n → IsCalendarDate y' m' d' n
+    → (y ≡ y') × (m ≡ m') × (d ≡ d')
+calendar_one y y' m d m' d' n a b =
+    let same = one_date (place y) m d (place y') m' d' a.1 b.1 (a.2 ∙ sym b.2) in
+      (year_one y y' a.0 b.0 same.0, same.1, same.2)
+
+-- A year and its place are leap years together, since they are 262400 years apart.
+leap_shift : (a b : ℕ) → a + b ≡ 262400 → is_leap a ≡ is_leap b
+leap_shift a b sum = grind
+
+leap_up : (a : ℕ) → is_leap (a + 262400) ≡ is_leap a
+leap_up a = grind
+
+pub leap_place : (year : ℤ) → IsYear year → is_leap_year year ≡ is_leap (place year)
+leap_place (pos n) _ = sym (leap_up n)
+leap_place (negsuc k) year =
+    let at : place (negsuc k) ≡ 262399 - k = grind integers in
+    let small : suc k + (262399 - k) ≡ 262400 = grind integers in
+      leap_shift (suc k) (262399 - k) small ∙ ap is_leap (sym at)

@@ -1,0 +1,194 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the packed form of a date holds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chrono.specs.Calendar use
+    InRange, IsCalendarDate, IsDate, IsYear, all_days, before_month, day_number, days_in_years, first_day, is_leap,
+    month_length, place, weekday_of, year_length
+from Rattle.chrono.specs.Dates use
+    shift, OrdinalOf, Packed, YearOf, days_of, flags, ordinal_of, pack, place_of, start_flag, year_at
+from Rattle.core.specs.Traits.Cmp use by_tests, is_eq, nat_cmp
+from Rattle.chrono.specs.Laws.Calendar use leap_years, within, year_end, year_length_is, years_are, years_grow
+from RattleIntegers.Integer use magnitude, neg_ℤ, ◌/ℤ◌, ◌%ℤ◌, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Years
+
+pub place_year : (p : ℕ) → 1 ≤ p → place (year_at p) ≡ p
+place_year p from = grind integers
+
+pub year_year : (p : ℕ) → 257 ≤ p → p ≤ 524542 → IsYear (year_at p)
+year_year p from to = grind integers
+
+-- ---- Flags
+
+pub start_is : (p : ℕ) → (1 ≤ start_flag p) × (start_flag p ≤ 7) × (start_flag p % 7 ≡ (days_in_years (p - 1) + 6) % 7)
+start_is p = grind
+
+pub flags_is : (p : ℕ) → (flags p % 8 ≡ start_flag p) × (ltb (flags p) 8 ≡ is_leap p) × (flags p < 16)
+flags_is p = let s = start_is p in elim (is_leap p) as (λ b. b ≡ is_leap p → (flags p % 8 ≡ start_flag p) × (ltb (flags p) 8 ≡ is_leap p) × (flags p < 16)) [
+  | true ↦ λ e. grind (e, s)
+  | false ↦ λ e. grind (e, s)
+] refl
+
+pub length_most : (b : Bool) → year_length b ≤ 366
+length_most true = omega (year_length_is true)
+length_most false = omega (year_length_is false)
+
+-- ---- Unpacking
+
+pub unpack : (p o : ℕ) → 257 ≤ p → o ≤ 366
+    → (place_of (pack p o) ≡ p) × (ordinal_of (pack p o) ≡ o) × (pack p o % 16 ≡ flags p)
+unpack p o from most = let f = flags_is p in grind (f.2)
+
+pub leap_bit : (y : ℕ) → Packed y → ltb (y % 16) 8 ≡ is_leap (place_of y)
+leap_bit y it =
+    let u = unpack (place_of y) (ordinal_of y) it.0 (omega (it.3, length_most (is_leap (place_of y)))) in
+    let f = flags_is (place_of y) in
+    ap (λ x. ltb (x % 16) 8) it.4 ∙ ap (λ x. ltb x 8) u.2 ∙ f.1
+
+pub start_bit : (y : ℕ) → Packed y → y % 8 ≡ start_flag (place_of y)
+start_bit y it =
+    let u = unpack (place_of y) (ordinal_of y) it.0 (omega (it.3, length_most (is_leap (place_of y)))) in
+    let f = flags_is (place_of y) in
+    let sixteen : y % 8 ≡ y % 16 % 8 = omega in
+    sixteen ∙ ap (λ x. x % 16 % 8) it.4 ∙ ap (λ x. x % 8) u.2 ∙ f.0
+
+-- The weekday from the day of the year and the flags, as the crate finds it
+pub weekday_bits : (y : ℕ) → Packed y → (ordinal_of y + y % 8) % 7 ≡ weekday_of (days_of y)
+weekday_bits y it =
+    let b = start_bit y it in
+    let s = start_is (place_of y) in
+    go (days_in_years (place_of y - 1)) (ordinal_of y) (y % 8) (start_flag (place_of y)) b s.2 it.2
+  where
+    go : (d o r f : ℕ) → r ≡ f → f % 7 ≡ (d + 6) % 7 → 1 ≤ o → (o + r) % 7 ≡ (d + (o - 1)) % 7
+    go d o r f is m from = omega
+
+-- ---- The day
+
+pub packed_range : (y : ℕ) → Packed y → InRange (days_of y)
+packed_range y it =
+    let low = years_grow 256 (place_of y - 1) (omega only it.0) in
+    let first : days_in_years 256 ≡ 93502 = years_are 256 in
+    let ends = year_end (place_of y) (omega only it.0) in
+    let most = within (place_of y) it.1 in
+    let length = year_length_is (is_leap (place_of y)) in
+    (omega (low, first), omega (ends, most, length, it.3))
+
+pub ordinal_packed : (y : ℕ) → Packed y → OrdinalOf (days_of y) (ordinal_of y)
+ordinal_packed y it =
+    let p = place_of y in
+    let e : place (year_at p) ≡ p = place_year p (omega only it.0) in
+    ( year_at p, year_year p it.0 it.1, it.2
+    , subst (λ q. ordinal_of y ≤ year_length (is_leap q)) (sym e) it.3
+    , ap (λ q. days_in_years (q - 1) + (ordinal_of y - 1)) e )
+
+pub year_packed : (y : ℕ) → Packed y → YearOf (days_of y) (year_at (place_of y))
+year_packed y it =
+    let p = place_of y in
+    let e : place (year_at p) ≡ p = place_year p (omega only it.0) in
+    ( ordinal_of y, year_year p it.0 it.1, it.2
+    , subst (λ q. ordinal_of y ≤ year_length (is_leap q)) (sym e) it.3
+    , ap (λ q. days_in_years (q - 1) + (ordinal_of y - 1)) e )
+
+-- The flags without the count of the years one by one
+pub flags_closed : (p : ℕ) → flags p ≡ cond (is_leap p) 0 8
+    + cond (eqb (((p - 1) * 365 + leap_years (p - 1) + 6) % 7) 0) 7 (((p - 1) * 365 + leap_years (p - 1) + 6) % 7)
+flags_closed p = ap (λ d. cond (is_leap p) 0 8 + cond (eqb ((d + 6) % 7) 0) 7 ((d + 6) % 7)) (years_are (p - 1))
+
+pub packed_pack : (p o : ℕ) → 257 ≤ p → p ≤ 524542 → 1 ≤ o → o ≤ year_length (is_leap p) → Packed (pack p o)
+packed_pack p o from to one most =
+    let u = unpack p o from (omega (most, length_most (is_leap p))) in
+    ( omega only (u.0, from), omega only (u.0, to), omega only (u.1, one)
+    , subst (λ q. ordinal_of (pack p o) ≤ year_length (is_leap q)) (sym u.0) (subst (λ q. q ≤ year_length (is_leap p)) (sym u.1) most)
+    , ap (λ q. pack q o) (sym u.0) ∙ ap (λ q. pack (place_of (pack p o)) q) (sym u.1) )
+
+-- 31 December 262142
+pub max_packed : Packed 4294956766
+max_packed =
+    let e : pack 524542 365 ≡ 4294956766 = ap (λ f. 524286 * 8192 + 365 * 16 + f) (flags_closed 524542) in
+    subst Packed e (packed_pack 524542 365 omega omega omega (omega (year_length_is (is_leap 524542))))
+
+-- A move within the year changes only the day of the year.
+pub fast_move : (y o : ℕ) → Packed y → 1 ≤ o → o ≤ year_length (is_leap (place_of y))
+    → Packed (y - ordinal_of y * 16 + o * 16) × (days_of (y - ordinal_of y * 16 + o * 16) + ordinal_of y ≡ days_of y + o)
+fast_move y o it one most =
+    let p = place_of y in
+    let e : y - ordinal_of y * 16 + o * 16 ≡ pack p o = grind (it.4) in
+    let k = packed_pack p o it.0 it.1 one most in
+    let u = unpack p o it.0 (omega (most, length_most (is_leap p))) in
+    ( subst Packed (sym e) k
+    , ap (λ q. days_of q + ordinal_of y) e ∙ grind (u.0, u.1, it.2) )
+
+-- ---- Steps by days
+
+pub shift_some : (d n : ℕ) (k : ℤ) → InRange n → pos d +ℤ k ≡ pos n → shift d k ≡ Some n
+shift_some d n k range is = grind (integers, range, is)
+
+pub shift_out : (d : ℕ) (k : ℤ) → (pos d +ℤ k <ℤ pos first_day) ⊎ (pos all_days ≤ℤ pos d +ℤ k) → shift d k ≡ None
+shift_out d k (inl low) = grind (integers, low)
+shift_out d k (inr high) = grind (integers, high)
+
+pub shift_far : (d : ℕ) (k : ℤ) → InRange d → (k <ℤ neg_ℤ (pos 191585031)) ⊎ (pos 191585031 <ℤ k) → shift d k ≡ None
+shift_far d k range (inl low) = shift_out d k (inl (grind (integers, range, low)))
+shift_far d k range (inr high) = shift_out d k (inr (grind (integers, range, high)))
+
+-- A month and a day of the year of a packed date, with the days before them, make its date.
+pub md_packed : (y m d : ℕ) → Packed y → 1 ≤ m → m ≤ 12 → 1 ≤ d → d ≤ month_length (is_leap (place_of y)) m
+    → before_month (is_leap (place_of y)) m + (d - 1) ≡ ordinal_of y - 1
+    → IsDate (place_of y) m d × (day_number (place_of y) m d ≡ days_of y)
+md_packed y m d it m1 m12 d1 dl before = ((((omega only it.0), it.1), (m1, m12), (d1, dl)), grind (before, it.2))
+
+-- Whole months from a count from 0, for a count that isn't below 0
+pub months_split : (t : ℤ) → pos 0 ≤ℤ t
+    → (positive_part (t /ℤ pos 12) ≡ magnitude t / 12) × (positive_part (t %ℤ pos 12) ≡ magnitude t % 12)
+months_split t from = grind (integers, from)
+
+-- ---- Order
+
+-- The packed words of two dates are in the order of the days.
+pub less_packed : (a b : ℕ) → Packed a → Packed b → a < b → days_of a < days_of b
+less_packed a b x y less =
+    let pa = place_of a in
+    let pb = place_of b in
+    let fa = flags_is pa in
+    let fb = flags_is pb in
+    let ua = unpack pa (ordinal_of a) x.0 (omega (x.3, length_most (is_leap pa))) in
+    let ub = unpack pb (ordinal_of b) y.0 (omega (y.3, length_most (is_leap pb))) in
+    let cases : (pa < pb) ⊎ (pa ≡ pb) ⊎ (pb < pa) = omega in
+    elim cases [
+      | inl early ↦
+          let ends = year_end pa (omega only x.0) in
+          let grow = years_grow pa (pb - 1) (omega only early) in
+          let len = year_length_is (is_leap pa) in
+          omega (ends, grow, len, x.3, y.2)
+      | inr (inl same) ↦
+          let fs : flags pa ≡ flags pb = ap flags same in
+          omega (x.4, y.4, fs, x.2, y.2, same, ap (λ q. days_in_years (q - 1)) same)
+      | inr (inr late) ↦ absurd (omega (x.4, y.4, fa.2, fb.2, x.3, y.3, length_most (is_leap pa), length_most (is_leap pb), late, less))
+    ]
+
+pub same_packed : (a b : ℕ) → Packed a → Packed b → a ≡ b → days_of a ≡ days_of b
+same_packed a b x y e = ap days_of e
+
+pub order_packed : (a b : ℕ) → Packed a → Packed b → ltb a b ≡ ltb (days_of a) (days_of b)
+order_packed a b x y =
+    let cases : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+    elim cases [
+      | inl l ↦ grind (l, less_packed a b x y l)
+      | inr (inl e) ↦ grind (e, same_packed a b x y e)
+      | inr (inr l) ↦ grind (l, less_packed b a y x l)
+    ]
+
+pub cmp_packed : (a b : ℕ) → Packed a → Packed b → nat_cmp a b ≡ nat_cmp (days_of a) (days_of b)
+cmp_packed a b x y = rw (order_packed a b x y, order_packed b a y x) refl
+
+pub eq_packed : (a b : ℕ) → Packed a → Packed b → eqb a b ≡ is_eq (nat_cmp (days_of a) (days_of b))
+eq_packed a b x y = rw (sym (cmp_packed a b x y)) (grind)

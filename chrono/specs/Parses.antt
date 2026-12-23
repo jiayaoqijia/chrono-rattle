@@ -1,0 +1,93 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `parse_from_str` reads back: the texts that `%Y-%m-%d` and `%Y-%m-%d %H:%M:%S` write, and the fields of the
+-- parser that they set.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chrono.specs.Formats use ascii, auto_fraction, digits2, fixed, year_text, zone_minutes
+from Rattle.chrono.types use parse-Parsed as Parsed
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from RattleIntegers.Integer use ℤ
+from native.List use get_or, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Bool use Bool, cond, true
+from native.Bool use eqb
+from std.Path use ◌≡◌
+
+abbrev pub ymd_format : List ℕ
+ymd_format = ascii "%Y-%m-%d"
+
+abbrev pub ymd_hms_format : List ℕ
+ymd_hms_format = ascii "%Y-%m-%d %H:%M:%S"
+
+-- What `%Y-%m-%d` writes for a date in the years of the crate, whose month and day are below 100
+abbrev pub ymd_text : (year : ℤ) (month day : ℕ) → List ℕ
+ymd_text y m d = year_text 48 y ++ (45 ∷ (digits2 m ++ (45 ∷ digits2 d)))
+
+-- What `%H:%M:%S` writes for hours, minutes and seconds below 100
+abbrev pub hms_text : (hour minute second : ℕ) → List ℕ
+hms_text h mi s = digits2 h ++ [ 58 ] ++ digits2 mi ++ [ 58 ] ++ digits2 s
+
+-- What `%Y-%m-%d %H:%M:%S` writes
+abbrev pub ymd_hms_text : (year : ℤ) (month day hour minute second : ℕ) → List ℕ
+ymd_hms_text y m d h mi s =
+    year_text 48 y
+    ++ (45 ∷ (digits2 m ++ (45 ∷ (digits2 d ++ (32 ∷ (digits2 h ++ (58 ∷ (digits2 mi ++ (58 ∷ digits2 s)))))))))
+
+-- What `to_rfc3339` writes for a year from 0 to 9999, by its parts
+abbrev pub rfc_text : (year month day hour minute second nano : ℕ) (east : ℤ) → List ℕ
+rfc_text y m d h mi s v east =
+    fixed 4 y
+    ++ (45 ∷ (digits2 m ++ (45 ∷ (digits2 d ++ (84 ∷ (digits2 h ++ (58 ∷ (digits2 mi ++ (58 ∷ (digits2 s
+    ++ (auto_fraction v ++ zone_minutes true east)))))))))))
+
+-- The second 60 is the leap second: the second 59 with 10^9 more nanoseconds.
+abbrev pub leap_sec : ℕ → ℕ
+leap_sec s = cond (eqb s 60) 59 s
+
+abbrev pub leap_nano : (second nano : ℕ) → ℕ
+leap_nano s v = cond (eqb s 60) (1000000000 + v) v
+
+-- ---- Reading digits
+
+-- The text has `xs` from `i` on.
+abbrev pub Starts : (s : List ℕ) (i : ℕ) (xs : List ℕ) → Type 0
+Starts s i xs = (i + length xs ≤ length s) × ((k : ℕ) → k < length xs → get_or s (i + k) 256 ≡ get_or xs k 0)
+
+abbrev pub Digits : List ℕ → Type 0
+Digits xs = (k : ℕ) → k < length xs → (48 ≤ get_or xs k 0) × (get_or xs k 0 ≤ 57)
+
+-- No digit is at `k`, or the text ends there.
+abbrev pub NoDigit : (s : List ℕ) (k : ℕ) → Type 0
+NoDigit s k = (get_or s k 256 < 48) ⊎ (57 < get_or s k 256)
+
+-- The number that the digits make after `acc`
+abbrev pub value_from : ℕ → List ℕ → ℕ
+value_from acc [] = acc
+value_from acc (b ∷ rest) = value_from (acc * 10 + (b - 48)) rest
+
+-- ---- Fields
+
+abbrev pub no_fields : Parsed
+no_fields = record {
+  year = None; year_div_100 = None; year_mod_100 = None; isoyear = None; isoyear_div_100 = None;
+  isoyear_mod_100 = None; quarter = None; month = None; week_from_sun = None; week_from_mon = None; isoweek = None;
+  weekday = None; ordinal = None; day = None; hour_div_12 = None; hour_mod_12 = None; minute = None; second = None;
+  nanosecond = None; timestamp = None; offset = None
+}
+
+abbrev pub ymd_fields : (year : ℤ) (month day : ℕ) → Parsed
+ymd_fields y m d = record no_fields { year = Some y; month = Some m; day = Some d }
+
+abbrev pub ymd_hms_fields : (year : ℤ) (month day hour minute second : ℕ) → Parsed
+ymd_hms_fields y m d h mi s =
+    record (ymd_fields y m d) { hour_div_12 = Some (h / 12); hour_mod_12 = Some (h % 12); minute = Some mi; second = Some s }
+
+-- Only the year, month and day of the date are set, and maybe fields of the time.
+abbrev pub DateFields : Parsed → (year : ℤ) (month day : ℕ) → Type 0
+DateFields p y m d =
+    (p.year ≡ Some y) × (p.month ≡ Some m) × (p.day ≡ Some d) × (p.year_div_100 ≡ None) × (p.year_mod_100 ≡ None)
+    × (p.isoyear ≡ None) × (p.isoyear_div_100 ≡ None) × (p.isoyear_mod_100 ≡ None) × (p.quarter ≡ None)
+    × (p.week_from_sun ≡ None) × (p.week_from_mon ≡ None) × (p.isoweek ≡ None) × (p.weekday ≡ None)
+    × (p.ordinal ≡ None)

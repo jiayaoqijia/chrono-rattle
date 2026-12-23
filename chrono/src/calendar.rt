@@ -1,0 +1,137 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! From a date to its days since 1 January -262399, and back.
+
+/// The days of the year before each month. The second row is for leap years.
+const BEFORE: [[u16; 12]; 2] = [
+    [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334],
+    [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335],
+];
+
+/// The days of each month. The second row is for leap years.
+const LENGTHS: [[u8; 12]; 2] = [
+    [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
+    [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
+];
+
+/// Whether the year at that place is a leap year.
+#[inline(always)]
+pub(crate) fn is_leap(place: u32) -> bool
+    ensures { result ≡ specs.is_leap place }
+{
+    place % 4 == 0 && (place % 100 != 0 || place % 400 == 0)
+}
+
+/// Whether the year is a leap year. It holds for every year, also outside the years of a date.
+#[inline(always)]
+pub(crate) fn is_leap_year(year: i32) -> bool
+    ensures { result ≡ specs.is_leap_year year }
+{
+    let size = year.unsigned_abs();
+    size % 4 == 0 && (size % 100 != 0 || size % 400 == 0)
+}
+
+/// Where the year is counted from -262399 on, which is 1.
+#[inline(always)]
+pub(crate) fn place(year: i32) -> u32
+    requires { specs.IsYear year }
+    ensures { result ≡ specs.place year }
+    ensures range { (1 ≤ result) × (result ≤ 524542) }
+{
+    (year + 262_400) as u32
+}
+
+/// The year at that place.
+#[inline(always)]
+pub(crate) fn year_at(place: u32) -> i32
+    requires { (257 ≤ place) × (place ≤ 524542) }
+    ensures { specs.IsYear result }
+    ensures place { specs.place result ≡ place }
+{
+    place as i32 - 262_400
+}
+
+/// The days from 1 January -262399 to the start of the year at that place.
+#[inline(always)]
+pub(crate) fn days_to(place: u32) -> u32
+    requires { (1 ≤ place) × (place ≤ 524542) }
+    ensures { result ≡ specs.days_in_years (place - 1) }
+    ensures small { result < specs.all_days }
+{
+    let past = place - 1;
+    past * 365 + past / 4 - past / 100 + past / 400
+}
+
+/// The days from 1 January -262399 to the start of the year at that place, for a place up to 524544, two years after
+/// the last.
+#[inline(always)]
+pub(crate) fn days_to_any(place: u32) -> u32
+    requires { (1 ≤ place) × (place ≤ 524544) }
+    ensures { result ≡ specs.days_in_years (place - 1) }
+    ensures small { result ≤ 191585762 }
+{
+    let past = place - 1;
+    past * 365 + past / 4 - past / 100 + past / 400
+}
+
+/// The days of the month, from 1 to 12.
+#[inline(always)]
+pub(crate) fn month_length(leap: bool, month: u8) -> u8
+    requires { (1 ≤ month) × (month ≤ 12) }
+    ensures { result ≡ specs.month_length leap month }
+{
+    LENGTHS[leap as usize][month as usize - 1]
+}
+
+/// The days of the year before the month.
+#[inline(always)]
+pub(crate) fn before_month(leap: bool, month: u8) -> u16
+    requires { (1 ≤ month) × (month ≤ 12) }
+    ensures { result ≡ specs.before_month leap month }
+{
+    BEFORE[leap as usize][month as usize - 1]
+}
+
+/// The days from 1 January -262399 to the date.
+#[inline(always)]
+pub(crate) fn number(place: u32, month: u8, day: u8) -> u32
+    requires { specs.IsDate place month day }
+    ensures { result ≡ specs.day_number place month day }
+    ensures small { result < specs.all_days }
+{
+    days_to(place) + before_month(is_leap(place), month) as u32 + (day as u32 - 1)
+}
+
+/// The days from 1 January -262399 to the so manieth day of the year, counted from 1.
+#[inline(always)]
+pub(crate) fn ordinal_number(place: u32, ordinal: u16) -> u32
+    requires { (1 ≤ place) × (place ≤ 524542) × (1 ≤ ordinal) × (ordinal ≤ specs.year_length (specs.is_leap place)) }
+    ensures { result ≡ specs.days_in_years (place - 1) + (ordinal - 1) }
+    ensures small { result < specs.all_days }
+{
+    days_to(place) + (ordinal as u32 - 1)
+}
+
+/// The place of the year, the month and the day of that day.
+///
+/// The days are counted by the method of Neri and Schneider, "Euclidean affine functions and their application to
+/// calendar algorithms" (2023). Its years start in March, so that a leap day is the last one. 1 January of the year at
+/// place 1 is 306 days after 1 March of the year at place 0.
+#[inline(always)]
+pub(crate) fn civil(days: u32) -> (u32, u32, u32)
+    requires { days < specs.all_days }
+    ensures { specs.IsDate result.0 result.1 result.2 }
+    ensures number { specs.day_number result.0 result.1 result.2 ≡ days }
+{
+    let quarters = 4 * (days + 306) + 3;
+    let century = quarters / 146_097;
+    let quarters = quarters % 146_097 / 4 * 4 + 3;
+    let year = quarters / 1_461;
+    let day = quarters % 1_461 / 4;
+    let parts = 2_141 * day + 197_913;
+    let (month, day_of_month) = (parts / 65_536, parts % 65_536 / 2_141);
+    let year = 100 * century + year;
+    // January and February are in the next year.
+    if day >= 306 { (year + 1, month - 12, day_of_month + 1) } else { (year, month, day_of_month + 1) }
+}

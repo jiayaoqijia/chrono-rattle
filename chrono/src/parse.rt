@@ -1,0 +1,1669 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! `parse_from_str` with strftime items, as the crate's parser reads them: each item takes what it can from the
+//! text into the fields of `Parsed`, and the fields then make a date, a time, or both with an offset, if they are
+//! enough and agree. The proofs say that it ends without a panic, and, for `%Y-%m-%d` and `%Y-%m-%d %H:%M:%S`, that
+//! it reads back what `format` writes; the rest is checked against the crate by the tests.
+
+use crate::date::NaiveDate;
+use crate::format::byte_at;
+use crate::datetime::{DateTime, NaiveDateTime};
+use crate::delta::TimeDelta;
+use crate::offset::FixedOffset;
+use crate::text::ParseError;
+use crate::time::NaiveTime;
+use crate::weekday::Weekday;
+
+ghost { from native.List use get_or, length, take };
+ghost { from RattleGenerated.Prelude use List };
+ghost { from RattleGenerated.Prelude use leb };
+ghost { from RattleIntegers.Integer use neg_ℤ, modulo };
+
+/// The fields that the items set, as in the crate. A weekday is kept as its number from Monday, and the hour as
+/// its half of the day and its hour in that half. The fields that are never below 0 are kept as `u64`.
+#[derive(Clone, Copy)]
+pub(crate) struct Parsed {
+    pub(crate) year: Option<i64>,
+    pub(crate) year_div_100: Option<u64>,
+    pub(crate) year_mod_100: Option<u64>,
+    pub(crate) isoyear: Option<i64>,
+    pub(crate) isoyear_div_100: Option<u64>,
+    pub(crate) isoyear_mod_100: Option<u64>,
+    pub(crate) quarter: Option<u64>,
+    pub(crate) month: Option<u64>,
+    pub(crate) week_from_sun: Option<u64>,
+    pub(crate) week_from_mon: Option<u64>,
+    pub(crate) isoweek: Option<u64>,
+    pub(crate) weekday: Option<u64>,
+    pub(crate) ordinal: Option<u64>,
+    pub(crate) day: Option<u64>,
+    pub(crate) hour_div_12: Option<u64>,
+    pub(crate) hour_mod_12: Option<u64>,
+    pub(crate) minute: Option<u64>,
+    pub(crate) second: Option<u64>,
+    pub(crate) nanosecond: Option<u64>,
+    pub(crate) timestamp: Option<i64>,
+    pub(crate) offset: Option<i64>,
+}
+
+const I32_MAX: i64 = 2_147_483_647;
+const I32_MIN: i64 = -2_147_483_648;
+
+impl Parsed {
+    pub(crate) fn new() -> Parsed
+        ensures { result ≡ specs.no_fields }
+    {
+        Parsed {
+            year: None,
+            year_div_100: None,
+            year_mod_100: None,
+            isoyear: None,
+            isoyear_div_100: None,
+            isoyear_mod_100: None,
+            quarter: None,
+            month: None,
+            week_from_sun: None,
+            week_from_mon: None,
+            isoweek: None,
+            weekday: None,
+            ordinal: None,
+            day: None,
+            hour_div_12: None,
+            hour_mod_12: None,
+            minute: None,
+            second: None,
+            nanosecond: None,
+            timestamp: None,
+            offset: None,
+        }
+    }
+}
+
+/// A field takes a value if it has none or the same one.
+fn set_i(field: &mut Option<i64>, value: i64) -> Result<(), ParseError>
+    ensures { elim field.old [ None ↦ (result ≡ Ok tt) × (field.new ≡ Some value) | Some _ ↦ ⊤ ] }
+{
+    if let Some(old) = *field {
+        if old != value {
+            return Err(ParseError::Impossible);
+        }
+    }
+    *field = Some(value);
+    Ok(())
+}
+
+/// A field takes a value if it has none or the same one.
+fn set(field: &mut Option<u64>, value: u64) -> Result<(), ParseError>
+    ensures { elim field.old [ None ↦ (result ≡ Ok tt) × (field.new ≡ Some value) | Some _ ↦ ⊤ ] }
+{
+    if let Some(old) = *field {
+        if old != value {
+            return Err(ParseError::Impossible);
+        }
+    }
+    *field = Some(value);
+    Ok(())
+}
+
+fn set_in(field: &mut Option<u64>, value: u64, low: u64, high: u64) -> Result<(), ParseError>
+    ensures { (low ≤ value) → (value ≤ high) → elim field.old [ None ↦ (result ≡ Ok tt) × (field.new ≡ Some value) | Some _ ↦ ⊤ ] }
+{
+    if value < low || value > high {
+        return Err(ParseError::OutOfRange);
+    }
+    set(field, value)
+}
+
+fn set_hour(p: &mut Parsed, value: u64) -> Result<(), ParseError>
+    ensures {
+        (value ≤ 23) → p.old.hour_div_12 ≡ None → p.old.hour_mod_12 ≡ None
+        → (result ≡ Ok tt) × (p.new ≡ record p.old { hour_div_12 = Some (value / 12); hour_mod_12 = Some (value % 12) })
+    }
+{
+    if value > 23 {
+        return Err(ParseError::OutOfRange);
+    }
+    set(&mut p.hour_div_12, value / 12)?;
+    set(&mut p.hour_mod_12, value % 12)
+}
+
+fn set_hour12(p: &mut Parsed, value: u64) -> Result<(), ParseError> {
+    if value < 1 || value > 12 {
+        return Err(ParseError::OutOfRange);
+    }
+    set(&mut p.hour_mod_12, value % 12)
+}
+
+// ---- Bytes of the text
+
+/// The byte at `i`, or 256 if there is none.
+#[inline(always)]
+fn at(s: &[u8], i: usize) -> u32
+    ensures { result ≡ get_or s.now i 256 }
+    ensures inside { result < 256 → i < length s.now }
+{
+    byte_at(s, i)
+}
+
+/// The byte `k` after `i`, or 256 if there is none.
+#[inline(always)]
+fn byte(s: &[u8], i: usize, k: usize) -> u32
+    ensures { ((i + k < length s.now) × (result < 256)) ⊎ (result ≡ 256) }
+{
+    if i < s.len() && k < s.len() - i { s[i + k] as u32 } else { 256 }
+}
+
+/// Whether the text has `n` bytes from `i` on.
+#[inline(always)]
+fn room(s: &[u8], i: usize, n: usize) -> bool
+    ensures { result ≡ leb (i + n) (length s.now) }
+{
+    i <= s.len() && n <= s.len() - i
+}
+
+/// How many bytes the white space character at `i` has, or 0 if there is none: the characters that Rust's
+/// `char::is_whitespace` takes.
+fn space_at(s: &[u8], i: usize) -> usize
+    ensures { (result ≤ 3) × ((result ≡ 0) ⊎ (i + result ≤ length s.now)) }
+    ensures visible { (33 ≤ get_or s.now i 256) → (get_or s.now i 256 < 128) → result ≡ 0 }
+    ensures space { get_or s.now i 256 ≡ 32 → result ≡ 1 }
+{
+    let a = at(s, i);
+    if (a >= 9 && a <= 13) || a == 32 {
+        return 1;
+    }
+    let b = byte(s, i, 1);
+    if a == 0xC2 {
+        return if b == 0x85 || b == 0xA0 { 2 } else { 0 };
+    }
+    let c = byte(s, i, 2);
+    if a == 0xE1 {
+        return if b == 0x9A && c == 0x80 { 3 } else { 0 };
+    }
+    if a == 0xE2 {
+        if b == 0x80 && ((c >= 0x80 && c <= 0x8A) || c == 0xA8 || c == 0xA9 || c == 0xAF) {
+            return 3;
+        }
+        return if b == 0x81 && c == 0x9F { 3 } else { 0 };
+    }
+    if a == 0xE3 {
+        return if b == 0x80 && c == 0x80 { 3 } else { 0 };
+    }
+    0
+}
+
+/// The position after the white space at `i`.
+fn skip_space(s: &[u8], i: usize) -> usize
+    ensures visible { (33 ≤ get_or s.now i 256) → (get_or s.now i 256 < 128) → result ≡ i }
+    ensures space {
+        get_or s.now i 256 ≡ 32 → (33 ≤ get_or s.now (i + 1) 256) → (get_or s.now (i + 1) 256 < 128) → result ≡ i + 1
+    }
+{
+    let mut i = i;
+    while i < s.len() {
+        let n = space_at(s, i);
+        if n == 0 {
+            return i;
+        }
+        i += n;
+    }
+    i
+}
+
+/// The position after the colons and white space at `i`.
+fn skip_colons(s: &[u8], i: usize) -> usize {
+    let mut i = i;
+    while i < s.len() {
+        if s[i] == b':' {
+            i += 1;
+        } else {
+            let n = space_at(s, i);
+            if n == 0 {
+                return i;
+            }
+            i += n;
+        }
+    }
+    i
+}
+
+#[inline(always)]
+fn is_digit(c: u32) -> bool
+    ensures { result ≡ (leb 48 c && leb c 57) }
+{
+    c >= 48 && c <= 57
+}
+
+/// From `min` to `max` digits at `i` as a number, and the position after them.
+fn number(s: &[u8], i: usize, min: usize, max: usize) -> Result<(usize, u64), ParseError>
+    requires { (1 ≤ min) × (min ≤ max) }
+    ensures { elim result [ | Ok r ↦ (i ≤ r.0) × (r.0 ≤ length s.now) × (r.1 ≤ 9223372036854775807) | Err _ ↦ ⊤ ] }
+    ensures digits {
+        (ds : List ℕ) → specs.Starts s.now i ds → specs.Digits ds → (min ≤ length ds) → (length ds ≤ max)
+        → (specs.value_from 0 ds < 1000000000000000000) → (length ds ≡ max) ⊎ specs.NoDigit s.now (i + length ds)
+        → result ≡ Ok (i + length ds, specs.value_from 0 ds)
+    }
+{
+    if s.len() < i {
+        return Err(ParseError::TooShort);
+    }
+    if s.len() - i < min {
+        return Err(ParseError::TooShort);
+    }
+    let mut n: u64 = 0;
+    let mut k: usize = 0;
+    while k < max && k < s.len() - i {
+        let c = s[i + k];
+        if c >= b'0' && c <= b'9' {
+            let d = (c - b'0') as u64;
+            if n > (9_223_372_036_854_775_807 - d) / 10 {
+                return Err(ParseError::OutOfRange);
+            }
+            n = n * 10 + d;
+            k += 1;
+        } else {
+            if k < min {
+                return Err(ParseError::Invalid);
+            }
+            return Ok((i + k, n));
+        }
+    }
+    Ok((i + k, n))
+}
+
+/// What the digits of a fraction count for, by how many there are.
+fn scale(digits: usize) -> u64
+    ensures { (1 ≤ digits) → (digits ≤ 9) → result ≡ 10 ^ (9 - digits) }
+{
+    match digits {
+        1 => 100_000_000,
+        2 => 10_000_000,
+        3 => 1_000_000,
+        4 => 100_000,
+        5 => 10_000,
+        6 => 1_000,
+        7 => 100,
+        8 => 10,
+        _ => 1,
+    }
+}
+
+/// The nanoseconds of from one to nine digits; more digits are skipped.
+fn nanosecond(s: &[u8], i: usize) -> Result<(usize, u64), ParseError>
+    ensures digits {
+        (ds : List ℕ) → specs.Starts s.now i ds → specs.Digits ds → (1 ≤ length ds) → (length ds ≤ 9)
+        → (specs.value_from 0 ds * 10 ^ (9 - length ds) < 1000000000) → specs.NoDigit s.now (i + length ds)
+        → result ≡ Ok (i + length ds, specs.value_from 0 ds * 10 ^ (9 - length ds))
+    }
+{
+    let (end, v) = number(s, i, 1, 9)?;
+    let Some(v) = v.checked_mul(scale(end - i)) else { return Err(ParseError::OutOfRange) };
+    let mut j = end;
+    while j < s.len() {
+        let c = s[j];
+        if c < b'0' || c > b'9' {
+            return Ok((j, v));
+        }
+        j += 1;
+    }
+    Ok((j, v))
+}
+
+/// The nanoseconds of exactly so many digits.
+fn nanosecond_fixed(s: &[u8], i: usize, digits: usize) -> Result<(usize, u64), ParseError>
+    requires { (1 ≤ digits) × (digits ≤ 9) }
+{
+    let (end, v) = number(s, i, digits, digits)?;
+    let Some(v) = v.checked_mul(scale(digits)) else { return Err(ParseError::OutOfRange) };
+    Ok((end, v))
+}
+
+#[inline(always)]
+fn lower(c: u32) -> u32 {
+    c | 32
+}
+
+/// The month from 0 for the first three letters of its name, in any case.
+fn short_month0(s: &[u8], i: usize) -> Result<(usize, u64), ParseError>
+    ensures { elim result [ | Ok r ↦ (r.0 ≤ length s.now) × (r.1 < 12) | Err _ ↦ ⊤ ] }
+{
+    if !room(s, i, 3) {
+        return Err(ParseError::TooShort);
+    }
+    let a = lower(s[i] as u32);
+    let b = lower(s[i + 1] as u32);
+    let c = lower(s[i + 2] as u32);
+    let m = if a == 106 && b == 97 && c == 110 {
+        0
+    } else if a == 102 && b == 101 && c == 98 {
+        1
+    } else if a == 109 && b == 97 && c == 114 {
+        2
+    } else if a == 97 && b == 112 && c == 114 {
+        3
+    } else if a == 109 && b == 97 && c == 121 {
+        4
+    } else if a == 106 && b == 117 && c == 110 {
+        5
+    } else if a == 106 && b == 117 && c == 108 {
+        6
+    } else if a == 97 && b == 117 && c == 103 {
+        7
+    } else if a == 115 && b == 101 && c == 112 {
+        8
+    } else if a == 111 && b == 99 && c == 116 {
+        9
+    } else if a == 110 && b == 111 && c == 118 {
+        10
+    } else if a == 100 && b == 101 && c == 99 {
+        11
+    } else {
+        return Err(ParseError::Invalid);
+    };
+    Ok((i + 3, m))
+}
+
+/// The weekday from 0 for Monday for the first three letters of its name, in any case.
+fn short_weekday(s: &[u8], i: usize) -> Result<(usize, u64), ParseError>
+    ensures { elim result [ | Ok r ↦ (r.0 ≤ length s.now) × (r.1 < 7) | Err _ ↦ ⊤ ] }
+{
+    if !room(s, i, 3) {
+        return Err(ParseError::TooShort);
+    }
+    let a = lower(s[i] as u32);
+    let b = lower(s[i + 1] as u32);
+    let c = lower(s[i + 2] as u32);
+    let w = if a == 109 && b == 111 && c == 110 {
+        0
+    } else if a == 116 && b == 117 && c == 101 {
+        1
+    } else if a == 119 && b == 101 && c == 100 {
+        2
+    } else if a == 116 && b == 104 && c == 117 {
+        3
+    } else if a == 102 && b == 114 && c == 105 {
+        4
+    } else if a == 115 && b == 97 && c == 116 {
+        5
+    } else if a == 115 && b == 117 && c == 110 {
+        6
+    } else {
+        return Err(ParseError::Invalid);
+    };
+    Ok((i + 3, w))
+}
+
+/// Whether the bytes at `i` are `suffix` in any case.
+fn has_suffix(s: &[u8], i: usize, suffix: &[u8]) -> bool
+    ensures { result ≡ true → i + length suffix.now ≤ length s.now }
+{
+    if s.len() < i {
+        return false;
+    }
+    if s.len() - i < suffix.len() {
+        return false;
+    }
+    let mut k = 0;
+    while k < suffix.len() {
+        if lower(s[i + k] as u32) != suffix[k] as u32 {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+fn month_suffix(m: u64) -> &'static [u8] {
+    match m {
+        0 => b"uary",
+        1 => b"ruary",
+        2 => b"ch",
+        3 => b"il",
+        4 => b"",
+        5 => b"e",
+        6 => b"y",
+        7 => b"ust",
+        8 => b"tember",
+        9 => b"ober",
+        _ => b"ember",
+    }
+}
+
+fn weekday_suffix(w: u64) -> &'static [u8] {
+    match w {
+        1 => b"sday",
+        2 => b"nesday",
+        3 => b"rsday",
+        5 => b"urday",
+        _ => b"day",
+    }
+}
+
+/// A month's name, whole or its first three letters.
+fn long_month0(s: &[u8], i: usize) -> Result<(usize, u64), ParseError>
+    ensures { elim result [ | Ok r ↦ (r.1 < 12) | Err _ ↦ ⊤ ] }
+{
+    let (j, m) = short_month0(s, i)?;
+    let suffix = month_suffix(m);
+    if has_suffix(s, j, suffix) { Ok((j + suffix.len(), m)) } else { Ok((j, m)) }
+}
+
+/// A weekday's name, whole or its first three letters.
+fn long_weekday(s: &[u8], i: usize) -> Result<(usize, u64), ParseError> {
+    let (j, w) = short_weekday(s, i)?;
+    let suffix = weekday_suffix(w);
+    if has_suffix(s, j, suffix) { Ok((j + suffix.len(), w)) } else { Ok((j, w)) }
+}
+
+/// An offset as `+hh:mm`, `+hhmm` or `+hh mm`, with `-` or `−` for west, `Z` too if `zulu`, and the hour alone if
+/// `hours_only`.
+fn timezone_offset(s: &[u8], i: usize, zulu: bool, hours_only: bool) -> Result<(usize, i64), ParseError> {
+    let a = at(s, i);
+    if zulu && (a == 90 || a == 122) {
+        return Ok((i + 1, 0));
+    }
+    let (negative, mut i) = if a == 43 {
+        (false, i + 1)
+    } else if a == 45 {
+        (true, i + 1)
+    } else if a == 0xE2 && byte(s, i, 1) == 0x88 && byte(s, i, 2) == 0x92 {
+        (true, i + 3)
+    } else if a == 256 {
+        return Err(ParseError::TooShort);
+    } else {
+        return Err(ParseError::Invalid);
+    };
+    if !room(s, i, 2) {
+        return Err(ParseError::TooShort);
+    }
+    let h1 = s[i] as u32;
+    let h2 = s[i + 1] as u32;
+    if !is_digit(h1) || !is_digit(h2) {
+        return Err(ParseError::Invalid);
+    }
+    let hours = ((h1 - 48) * 10 + (h2 - 48)) as i64;
+    i = skip_colons(s, i + 2);
+    let minutes = if room(s, i, 2) {
+        let m1 = s[i] as u32;
+        let m2 = s[i + 1] as u32;
+        if m1 >= 48 && m1 <= 53 && is_digit(m2) {
+            ((m1 - 48) * 10 + (m2 - 48)) as i64
+        } else if m1 >= 54 && m1 <= 57 && is_digit(m2) {
+            return Err(ParseError::OutOfRange);
+        } else {
+            return Err(ParseError::Invalid);
+        }
+    } else if hours_only {
+        0
+    } else {
+        return Err(ParseError::TooShort);
+    };
+    if room(s, i, 2) {
+        i += 2;
+    } else if s.len() != i {
+        return Err(ParseError::TooShort);
+    }
+    let seconds = hours * 3600 + minutes * 60;
+    Ok((i, if negative { -seconds } else { seconds }))
+}
+
+/// A byte of the text that the format has there.
+fn literal(s: &[u8], i: usize, byte: u8) -> Result<usize, ParseError>
+    ensures { get_or s.now i 256 ≡ byte → result ≡ Ok (i + 1) }
+{
+    let a = at(s, i);
+    if a >= 256 {
+        return Err(ParseError::TooShort);
+    }
+    if a != byte as u32 {
+        return Err(ParseError::Invalid);
+    }
+    Ok(i + 1)
+}
+
+// ---- Items
+
+/// A year with or without its sign: up to four digits without one, and any number with one.
+fn signed_year(s: &[u8], i: usize) -> Result<(usize, i64), ParseError>
+    ensures year {
+        (y : ℤ) → specs.IsYear y → specs.Starts s.now i (specs.year_text 48 y)
+        → specs.NoDigit s.now (i + length (specs.year_text 48 y)) → result ≡ Ok (i + length (specs.year_text 48 y), y)
+    }
+{
+    let a = at(s, i);
+    if a == 45 {
+        let (end, v) = number(s, i + 1, 1, usize::MAX)?;
+        if v > 2_147_483_648 {
+            return Err(ParseError::OutOfRange);
+        }
+        return Ok((end, -(v as i64)));
+    }
+    if a == 43 {
+        let (end, v) = number(s, i + 1, 1, usize::MAX)?;
+        if v > 2_147_483_647 {
+            return Err(ParseError::OutOfRange);
+        }
+        return Ok((end, v as i64));
+    }
+    let (end, v) = number(s, i, 1, 4)?;
+    if v > 2_147_483_647 {
+        return Err(ParseError::OutOfRange);
+    }
+    Ok((end, v as i64))
+}
+
+/// A year, or an ISO year, into its field.
+fn year_item(iso: bool, s: &[u8], i: usize, p: &mut Parsed) -> Result<usize, ParseError>
+    ensures year {
+        (y : ℤ) → iso ≡ false → specs.IsYear y → specs.Starts s.now i (specs.year_text 48 y)
+        → specs.NoDigit s.now (i + length (specs.year_text 48 y)) → p.old.year ≡ None
+        → (result ≡ Ok (i + length (specs.year_text 48 y))) × (p.new ≡ record p.old { year = Some y })
+    }
+{
+    let (end, v) = signed_year(s, i)?;
+    if iso {
+        set_i(&mut p.isoyear, v)?;
+    } else {
+        set_i(&mut p.year, v)?;
+    }
+    Ok(end)
+}
+
+/// How many digits a number of the letter has at most.
+fn width_for(c: u32) -> usize
+    ensures { (c ≡ 109) ⊎ (c ≡ 100) ⊎ (c ≡ 72) ⊎ (c ≡ 77) ⊎ (c ≡ 83) → result ≡ 2 }
+    ensures { 1 ≤ result }
+{
+    if c == 113 || c == 119 || c == 117 {
+        1
+    } else if c == 106 {
+        3
+    } else if c == 102 {
+        9
+    } else if c == 115 {
+        usize::MAX
+    } else {
+        2
+    }
+}
+
+/// A number into the field of its letter.
+fn set_numeric(c: u32, v: u64, p: &mut Parsed) -> Result<(), ParseError>
+    requires { v ≤ 9223372036854775807 }
+    ensures month {
+        c ≡ 109 → (1 ≤ v) → (v ≤ 12) → p.old.month ≡ None → (result ≡ Ok tt) × (p.new ≡ record p.old { month = Some v })
+    }
+    ensures day {
+        c ≡ 100 → (1 ≤ v) → (v ≤ 31) → p.old.day ≡ None → (result ≡ Ok tt) × (p.new ≡ record p.old { day = Some v })
+    }
+    ensures hour {
+        c ≡ 72 → (v ≤ 23) → p.old.hour_div_12 ≡ None → p.old.hour_mod_12 ≡ None
+        → (result ≡ Ok tt) × (p.new ≡ record p.old { hour_div_12 = Some (v / 12); hour_mod_12 = Some (v % 12) })
+    }
+    ensures minute {
+        c ≡ 77 → (v ≤ 59) → p.old.minute ≡ None → (result ≡ Ok tt) × (p.new ≡ record p.old { minute = Some v })
+    }
+    ensures second {
+        c ≡ 83 → (v ≤ 60) → p.old.second ≡ None → (result ≡ Ok tt) × (p.new ≡ record p.old { second = Some v })
+    }
+{
+    if c == 67 {
+        set_in(&mut p.year_div_100, v, 0, 2_147_483_647)
+    } else if c == 121 {
+        set_in(&mut p.year_mod_100, v, 0, 99)
+    } else if c == 103 {
+        set_in(&mut p.isoyear_mod_100, v, 0, 99)
+    } else if c == 113 {
+        set_in(&mut p.quarter, v, 1, 4)
+    } else if c == 109 {
+        set_in(&mut p.month, v, 1, 12)
+    } else if c == 100 || c == 101 {
+        set_in(&mut p.day, v, 1, 31)
+    } else if c == 85 {
+        set_in(&mut p.week_from_sun, v, 0, 53)
+    } else if c == 87 {
+        set_in(&mut p.week_from_mon, v, 0, 53)
+    } else if c == 86 {
+        set_in(&mut p.isoweek, v, 1, 53)
+    } else if c == 119 {
+        if v > 6 {
+            return Err(ParseError::OutOfRange);
+        }
+        set(&mut p.weekday, (v + 6) % 7)
+    } else if c == 117 {
+        if v < 1 || v > 7 {
+            return Err(ParseError::OutOfRange);
+        }
+        set(&mut p.weekday, v - 1)
+    } else if c == 106 {
+        set_in(&mut p.ordinal, v, 1, 366)
+    } else if c == 72 || c == 107 {
+        set_hour(p, v)
+    } else if c == 73 || c == 108 {
+        set_hour12(p, v)
+    } else if c == 77 {
+        set_in(&mut p.minute, v, 0, 59)
+    } else if c == 83 {
+        set_in(&mut p.second, v, 0, 60)
+    } else if c == 102 {
+        set_in(&mut p.nanosecond, v, 0, 999_999_999)
+    } else {
+        set_i(&mut p.timestamp, v as i64)
+    }
+}
+
+/// A number of the letter: its digits, after any white space, into its field.
+fn numeric(c: u32, s: &[u8], i: usize, p: &mut Parsed) -> Result<usize, ParseError>
+    ensures year {
+        (y : ℤ) → c ≡ 89 → specs.IsYear y → specs.Starts s.now i (specs.year_text 48 y)
+        → specs.NoDigit s.now (i + length (specs.year_text 48 y)) → p.old.year ≡ None
+        → (result ≡ Ok (i + length (specs.year_text 48 y))) × (p.new ≡ record p.old { year = Some y })
+    }
+    ensures month {
+        (v : ℕ) → c ≡ 109 → specs.Starts s.now i (specs.digits2 v) → (1 ≤ v) → (v ≤ 12) → p.old.month ≡ None
+        → (result ≡ Ok (i + 2)) × (p.new ≡ record p.old { month = Some v })
+    }
+    ensures day {
+        (v : ℕ) → c ≡ 100 → specs.Starts s.now i (specs.digits2 v) → (1 ≤ v) → (v ≤ 31) → p.old.day ≡ None
+        → (result ≡ Ok (i + 2)) × (p.new ≡ record p.old { day = Some v })
+    }
+    ensures hour {
+        (v : ℕ) → c ≡ 72 → specs.Starts s.now i (specs.digits2 v) → (v ≤ 23) → p.old.hour_div_12 ≡ None
+        → p.old.hour_mod_12 ≡ None
+        → (result ≡ Ok (i + 2)) × (p.new ≡ record p.old { hour_div_12 = Some (v / 12); hour_mod_12 = Some (v % 12) })
+    }
+    ensures minute {
+        (v : ℕ) → c ≡ 77 → specs.Starts s.now i (specs.digits2 v) → (v ≤ 59) → p.old.minute ≡ None
+        → (result ≡ Ok (i + 2)) × (p.new ≡ record p.old { minute = Some v })
+    }
+    ensures second {
+        (v : ℕ) → c ≡ 83 → specs.Starts s.now i (specs.digits2 v) → (v ≤ 60) → p.old.second ≡ None
+        → (result ≡ Ok (i + 2)) × (p.new ≡ record p.old { second = Some v })
+    }
+{
+    let i = skip_space(s, i);
+    if c == 89 {
+        return year_item(false, s, i, p);
+    }
+    if c == 71 {
+        return year_item(true, s, i, p);
+    }
+    let (end, v) = number(s, i, 1, width_for(c))?;
+    set_numeric(c, v, p)?;
+    Ok(end)
+}
+
+#[inline(always)]
+fn is_numeric(c: u32) -> bool {
+    c == 89 || c == 67 || c == 121 || c == 71 || c == 103 || c == 113 || c == 109 || c == 100 || c == 101
+        || c == 85 || c == 87 || c == 86 || c == 119 || c == 117 || c == 106 || c == 72 || c == 107 || c == 73
+        || c == 108 || c == 77 || c == 83 || c == 102 || c == 115
+}
+
+/// An offset of `%z` and its kinds, after any white space.
+fn offset_item(s: &[u8], i: usize, p: &mut Parsed, zulu: bool, hours_only: bool) -> Result<usize, ParseError> {
+    let (end, v) = timezone_offset(s, skip_space(s, i), zulu, hours_only)?;
+    set_i(&mut p.offset, v)?;
+    Ok(end)
+}
+
+/// `%.f`: a dot and the nanoseconds, if there is a dot.
+fn dot_fraction(s: &[u8], i: usize, p: &mut Parsed, digits: usize) -> Result<usize, ParseError>
+    requires { digits ≤ 9 }
+{
+    if at(s, i) != 46 {
+        return Ok(i);
+    }
+    let (end, v) = if digits == 0 { nanosecond(s, i + 1)? } else { nanosecond_fixed(s, i + 1, digits)? };
+    set_in(&mut p.nanosecond, v, 0, 999_999_999)?;
+    Ok(end)
+}
+
+/// `%+`: RFC 3339 as the crate reads it for this item, with white space allowed between its parts, a space or a `T`
+/// between the date and the time, and `UTC` or `Z` for the offset 0.
+fn rfc3339(s: &[u8], i: usize, p: &mut Parsed) -> Result<usize, ParseError> {
+    let mut i = numeric(89, s, i, p)?;
+    i = literal(s, skip_space(s, i), b'-')?;
+    i = numeric(109, s, i, p)?;
+    i = literal(s, skip_space(s, i), b'-')?;
+    i = numeric(100, s, i, p)?;
+    let a = at(s, i);
+    if a == 256 {
+        return Err(ParseError::TooShort);
+    }
+    if a != 116 && a != 84 && a != 32 {
+        return Err(ParseError::Invalid);
+    }
+    i = numeric(72, s, i + 1, p)?;
+    i = literal(s, skip_space(s, i), b':')?;
+    i = numeric(77, s, i, p)?;
+    i = literal(s, skip_space(s, i), b':')?;
+    i = numeric(83, s, i, p)?;
+    i = dot_fraction(s, i, p, 0)?;
+    i = skip_space(s, i);
+    let (end, v) = if room(s, i, 3) && lower(s[i] as u32) == 117 && lower(s[i + 1] as u32) == 116
+        && lower(s[i + 2] as u32) == 99
+    {
+        (i + 3, 0)
+    } else {
+        timezone_offset(s, i, true, false)?
+    };
+    set_i(&mut p.offset, v)?;
+    Ok(end)
+}
+
+/// The items of one letter that are not numbers, and those made of several.
+fn named(c: u32, s: &[u8], i: usize, p: &mut Parsed) -> Result<usize, ParseError> {
+    if c == 110 || c == 116 {
+        return Ok(skip_space(s, i));
+    }
+    if c == 37 {
+        return literal(s, i, b'%');
+    }
+    if c == 97 || c == 65 {
+        let (end, w) = if c == 97 { short_weekday(s, i)? } else { long_weekday(s, i)? };
+        set(&mut p.weekday, w)?;
+        return Ok(end);
+    }
+    if c == 98 || c == 104 || c == 66 {
+        let (end, m) = if c == 66 { long_month0(s, i)? } else { short_month0(s, i)? };
+        set_in(&mut p.month, m + 1, 1, 12)?;
+        return Ok(end);
+    }
+    if c == 112 || c == 80 {
+        return am_pm(s, i, p);
+    }
+    if c == 90 {
+        let mut j = i;
+        while j < s.len() && space_at(s, j) == 0 {
+            j += 1;
+        }
+        return Ok(j);
+    }
+    if c == 122 {
+        return offset_item(s, i, p, false, false);
+    }
+    if c == 43 {
+        return rfc3339(s, i, p);
+    }
+    if c == 68 || c == 120 {
+        let mut i = numeric(109, s, i, p)?;
+        i = literal(s, i, b'/')?;
+        i = numeric(100, s, i, p)?;
+        i = literal(s, i, b'/')?;
+        return numeric(121, s, i, p);
+    }
+    if c == 70 {
+        let mut i = numeric(89, s, i, p)?;
+        i = literal(s, i, b'-')?;
+        i = numeric(109, s, i, p)?;
+        i = literal(s, i, b'-')?;
+        return numeric(100, s, i, p);
+    }
+    if c == 82 || c == 84 || c == 88 {
+        let mut i = numeric(72, s, i, p)?;
+        i = literal(s, i, b':')?;
+        i = numeric(77, s, i, p)?;
+        if c == 82 {
+            return Ok(i);
+        }
+        i = literal(s, i, b':')?;
+        return numeric(83, s, i, p);
+    }
+    if c == 114 {
+        let mut i = numeric(73, s, i, p)?;
+        i = literal(s, i, b':')?;
+        i = numeric(77, s, i, p)?;
+        i = literal(s, i, b':')?;
+        i = numeric(83, s, i, p)?;
+        return am_pm(s, skip_space(s, i), p);
+    }
+    if c == 99 {
+        let (mut i, w) = short_weekday(s, i)?;
+        set(&mut p.weekday, w)?;
+        let (j, m) = short_month0(s, skip_space(s, i))?;
+        set_in(&mut p.month, m + 1, 1, 12)?;
+        i = numeric(101, s, skip_space(s, j), p)?;
+        i = numeric(72, s, skip_space(s, i), p)?;
+        i = literal(s, i, b':')?;
+        i = numeric(77, s, i, p)?;
+        i = literal(s, i, b':')?;
+        i = numeric(83, s, i, p)?;
+        return numeric(89, s, skip_space(s, i), p);
+    }
+    if c == 118 {
+        let mut i = numeric(101, s, i, p)?;
+        i = literal(s, i, b'-')?;
+        let (j, m) = short_month0(s, i)?;
+        set_in(&mut p.month, m + 1, 1, 12)?;
+        i = literal(s, j, b'-')?;
+        return numeric(89, s, i, p);
+    }
+    Err(ParseError::BadFormat)
+}
+
+fn am_pm(s: &[u8], i: usize, p: &mut Parsed) -> Result<usize, ParseError> {
+    if !room(s, i, 2) {
+        return Err(ParseError::TooShort);
+    }
+    let a = lower(s[i] as u32);
+    let b = lower(s[i + 1] as u32);
+    let pm = if a == 97 && b == 109 {
+        0
+    } else if a == 112 && b == 109 {
+        1
+    } else {
+        return Err(ParseError::Invalid);
+    };
+    set(&mut p.hour_div_12, pm)?;
+    Ok(i + 2)
+}
+
+/// One item, from the four bytes after its `%` in the format (256 for none), at `i` in the text: how many bytes of
+/// the format it takes, and where it ends in the text.
+fn parse_item(a: u32, b: u32, c: u32, d: u32, s: &[u8], i: usize, p: &mut Parsed) -> Result<(usize, usize), ParseError>
+    ensures { elim result [ | Ok r ↦ (1 ≤ r.0) × (r.0 ≤ 4) | Err _ ↦ ⊤ ] }
+{
+    if a == 45 || a == 48 || a == 95 {
+        if b < 128 && is_numeric(b) {
+            return Ok((2, numeric(b, s, i, p)?));
+        }
+        return Err(ParseError::BadFormat);
+    }
+    if a == 35 {
+        if b == 122 {
+            return Ok((2, offset_item(s, i, p, true, true)?));
+        }
+        return Err(ParseError::BadFormat);
+    }
+    if a == 58 {
+        if b == 122 {
+            return Ok((2, offset_item(s, i, p, false, false)?));
+        }
+        if b == 58 && c == 122 {
+            return Ok((3, offset_item(s, i, p, false, false)?));
+        }
+        if b == 58 && c == 58 && d == 122 {
+            return Ok((4, offset_item(s, i, p, false, false)?));
+        }
+        return Err(ParseError::BadFormat);
+    }
+    if a == 46 {
+        if b == 102 {
+            return Ok((2, dot_fraction(s, i, p, 0)?));
+        }
+        if (b == 51 || b == 54 || b == 57) && c == 102 {
+            return Ok((3, dot_fraction(s, i, p, (b - 48) as usize)?));
+        }
+        return Err(ParseError::BadFormat);
+    }
+    if (a == 51 || a == 54 || a == 57) && b == 102 {
+        let digits = (a - 48) as usize;
+        if !room(s, i, digits) {
+            return Err(ParseError::TooShort);
+        }
+        let (end, v) = nanosecond_fixed(s, i, digits)?;
+        set_in(&mut p.nanosecond, v, 0, 999_999_999)?;
+        return Ok((2, end));
+    }
+    if a >= 128 {
+        return Err(ParseError::BadFormat);
+    }
+    if is_numeric(a) {
+        return Ok((1, numeric(a, s, i, p)?));
+    }
+    Ok((1, named(a, s, i, p)?))
+}
+
+/// The end of the white space of the format from `j` on.
+fn space_end(f: &[u8], j: usize) -> usize
+    requires { j ≤ length f.now }
+    ensures { (j ≤ result) × (result ≤ length f.now) }
+{
+    let mut j = j;
+    while j < f.len() {
+        let n = space_at(f, j);
+        if n == 0 {
+            return j;
+        }
+        j += n;
+    }
+    j
+}
+
+/// The end of the text of the format from `j` on: up to a `%` or white space.
+fn literal_end(f: &[u8], j: usize) -> usize
+    requires { j ≤ length f.now }
+    ensures { (j ≤ result) × (result ≤ length f.now) }
+{
+    let mut j = j;
+    while j < f.len() {
+        if f[j] == b'%' || space_at(f, j) != 0 {
+            return j;
+        }
+        j += 1;
+    }
+    j
+}
+
+/// Whether the `n` bytes of the text at `i` are those of the format at `start`.
+fn same(s: &[u8], i: usize, f: &[u8], start: usize, n: usize) -> bool
+    requires { (i + n ≤ length s.now) × (start + n ≤ length f.now) }
+{
+    let mut k = 0;
+    while k < n {
+        if s[i + k] != f[start + k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether the format is that one.
+fn is_format(f: &[u8], want: &[u8]) -> bool
+    ensures { f.now ≡ want.now → result ≡ true }
+    ensures other { length f.now ≢ length want.now → result ≡ false }
+{
+    if f.len() != want.len() {
+        return false;
+    }
+    let mut k = 0;
+    while k < f.len() {
+        if f[k] != want[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// `%Y-%m-%d` from the start of the text, as the items of the format read it one after the other.
+fn ymd(s: &[u8], p: &mut Parsed) -> Result<usize, ParseError>
+    ensures {
+        (y : ℤ) (m d : ℕ) → specs.IsYear y → (1 ≤ m) → (m ≤ 12) → (1 ≤ d) → (d ≤ 31) → p.old ≡ specs.no_fields
+        → specs.Starts s.now 0 (specs.year_text 48 y) → get_or s.now (length (specs.year_text 48 y)) 256 ≡ 45
+        → specs.Starts s.now (length (specs.year_text 48 y) + 1) (specs.digits2 m)
+        → get_or s.now (length (specs.year_text 48 y) + 3) 256 ≡ 45
+        → specs.Starts s.now (length (specs.year_text 48 y) + 4) (specs.digits2 d)
+        → (result ≡ Ok (length (specs.year_text 48 y) + 6)) × (p.new ≡ specs.ymd_fields y m d)
+    }
+{
+    let i = numeric(89, s, 0, p)?;
+    let i = literal(s, i, b'-')?;
+    let i = numeric(109, s, i, p)?;
+    let i = literal(s, i, b'-')?;
+    numeric(100, s, i, p)
+}
+
+/// `%H:%M:%S` from `i` on, as the items of the format read it one after the other.
+fn hms(s: &[u8], i: usize, p: &mut Parsed) -> Result<usize, ParseError>
+    ensures {
+        (h mi sec : ℕ) → (h ≤ 23) → (mi ≤ 59) → (sec ≤ 60) → p.old.hour_div_12 ≡ None → p.old.hour_mod_12 ≡ None
+        → p.old.minute ≡ None → p.old.second ≡ None
+        → specs.Starts s.now i (specs.digits2 h) → get_or s.now (i + 2) 256 ≡ 58 → specs.Starts s.now (i + 3) (specs.digits2 mi)
+        → get_or s.now (i + 5) 256 ≡ 58 → specs.Starts s.now (i + 6) (specs.digits2 sec)
+        → (result ≡ Ok (i + 8))
+          × (p.new ≡ record p.old { hour_div_12 = Some (h / 12); hour_mod_12 = Some (h % 12); minute = Some mi; second = Some sec })
+    }
+{
+    let i = numeric(72, s, i, p)?;
+    let i = literal(s, i, b':')?;
+    let i = numeric(77, s, i, p)?;
+    let i = literal(s, i, b':')?;
+    numeric(83, s, i, p)
+}
+
+/// The fields of all of a text by `%Y-%m-%d`
+fn parse_ymd(s: &[u8]) -> Result<Parsed, ParseError>
+    ensures {
+        (y : ℤ) (m d : ℕ) → specs.IsYear y → (1 ≤ m) → (m ≤ 12) → (1 ≤ d) → (d ≤ 31) → s.now ≡ specs.ymd_text y m d
+        → result ≡ Ok (specs.ymd_fields y m d)
+    }
+{
+    let mut p = Parsed::new();
+    let i = ymd(s, &mut p)?;
+    if i < s.len() {
+        return Err(ParseError::TooLong);
+    }
+    Ok(p)
+}
+
+/// The fields of all of a text by `%Y-%m-%d %H:%M:%S`
+fn parse_ymd_hms(s: &[u8]) -> Result<Parsed, ParseError>
+    ensures {
+        (y : ℤ) (m d h mi sec : ℕ) → specs.IsYear y → (1 ≤ m) → (m ≤ 12) → (1 ≤ d) → (d ≤ 31) → (h ≤ 23) → (mi ≤ 59)
+        → (sec ≤ 60) → s.now ≡ specs.ymd_hms_text y m d h mi sec
+        → result ≡ Ok (specs.ymd_hms_fields y m d h mi sec)
+    }
+{
+    let mut p = Parsed::new();
+    let i = ymd(s, &mut p)?;
+    let i = skip_space(s, i);
+    let i = hms(s, i, &mut p)?;
+    if i < s.len() {
+        return Err(ParseError::TooLong);
+    }
+    Ok(p)
+}
+
+/// The fields of a text by a format, if the text is all taken. The formats `%Y-%m-%d` and `%Y-%m-%d %H:%M:%S` are
+/// read by their items one after the other, as the loop would read them.
+pub(crate) fn parse(text: &str, fmt: &str) -> Result<Parsed, ParseError>
+    ensures ymd {
+        (y : ℤ) (m d : ℕ) → fmt.now ≡ specs.ymd_format → specs.IsYear y → (1 ≤ m) → (m ≤ 12) → (1 ≤ d) → (d ≤ 31)
+        → text.now ≡ specs.ymd_text y m d → result ≡ Ok (specs.ymd_fields y m d)
+    }
+    ensures ymd_hms {
+        (y : ℤ) (m d h mi sec : ℕ) → fmt.now ≡ specs.ymd_hms_format → specs.IsYear y → (1 ≤ m) → (m ≤ 12) → (1 ≤ d)
+        → (d ≤ 31) → (h ≤ 23) → (mi ≤ 59) → (sec ≤ 60) → text.now ≡ specs.ymd_hms_text y m d h mi sec
+        → result ≡ Ok (specs.ymd_hms_fields y m d h mi sec)
+    }
+{
+    let s = text.as_bytes();
+    let f = fmt.as_bytes();
+    if is_format(f, b"%Y-%m-%d") {
+        return parse_ymd(s);
+    }
+    if is_format(f, b"%Y-%m-%d %H:%M:%S") {
+        return parse_ymd_hms(s);
+    }
+    let mut p = Parsed::new();
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    while j < f.len() {
+        if f[j] == b'%' {
+            let (used, end) = parse_item(at(f, j + 1), at(f, j + 2), at(f, j + 3), at(f, j + 4), s, i, &mut p)?;
+            i = end;
+            j += used + 1;
+        } else {
+            let n = space_at(f, j);
+            if n != 0 {
+                j = space_end(f, j + n);
+                i = skip_space(s, i);
+            } else {
+                let start = j;
+                j = literal_end(f, j + 1);
+                let n = j - start;
+                if s.len() < i || s.len() - i < n {
+                    return Err(ParseError::TooShort);
+                }
+                if !same(s, i, f, start, n) {
+                    return Err(ParseError::Invalid);
+                }
+                i += n;
+            }
+        }
+    }
+    if i < s.len() {
+        return Err(ParseError::TooLong);
+    }
+    Ok(p)
+}
+
+// ---- What the fields make
+
+/// The year from the full year, its hundreds and its last two digits.
+fn resolve_year(y: Option<i64>, q: Option<u64>, r: Option<u64>) -> Result<Option<i64>, ParseError>
+    ensures plain { q ≡ None → r ≡ None → result ≡ Ok y }
+{
+    if let Some(r) = r {
+        if r > 99 {
+            return Err(ParseError::OutOfRange);
+        }
+    }
+    match y {
+        Some(y) => {
+            if q.is_none() && r.is_none() {
+                return Ok(Some(y));
+            }
+            if y < 0 {
+                return Err(ParseError::Impossible);
+            }
+            if agrees(q, (y / 100) as u64) && agrees(r, (y % 100) as u64) {
+                Ok(Some(y))
+            } else {
+                Err(ParseError::Impossible)
+            }
+        }
+        None => match (q, r) {
+            (None, None) => Ok(None),
+            (Some(q), Some(r)) => {
+                if q > 21_474_836 {
+                    return Err(ParseError::OutOfRange);
+                }
+                let year = q * 100 + r;
+                if year > 2_147_483_647 {
+                    return Err(ParseError::OutOfRange);
+                }
+                Ok(Some(year as i64))
+            }
+            (None, Some(r)) => Ok(Some((r + if r < 70 { 2000 } else { 1900 }) as i64)),
+            (Some(_), None) => Err(ParseError::NotEnough),
+        },
+    }
+}
+
+#[inline(always)]
+fn agrees(field: Option<u64>, value: u64) -> bool
+    ensures { field ≡ None → result ≡ true }
+{
+    match field {
+        Some(v) => v == value,
+        None => true,
+    }
+}
+
+#[inline(always)]
+fn agrees_i(field: Option<i64>, value: i64) -> bool
+    ensures { field ≡ None → result ≡ true }
+{
+    match field {
+        Some(v) => v == value,
+        None => true,
+    }
+}
+
+/// The hundreds of a year, or its last two digits, agree with the field: none does if the year is below 0.
+#[inline(always)]
+fn agrees_part(field: Option<u64>, year: i32, hundreds: bool) -> bool
+    ensures { field ≡ None → result ≡ true }
+{
+    match field {
+        Some(v) => {
+            if year < 0 {
+                return false;
+            }
+            let y = year as u64;
+            v == if hundreds { y / 100 } else { y % 100 }
+        }
+        None => true,
+    }
+}
+
+fn verify_ymd(p: &Parsed, date: NaiveDate) -> bool {
+    let year = date.year();
+    agrees_i(p.year, year as i64)
+        && agrees_part(p.year_div_100, year, true)
+        && agrees_part(p.year_mod_100, year, false)
+        && agrees(p.month, date.month() as u64)
+        && agrees(p.day, date.day() as u64)
+}
+
+fn verify_isoweekdate(p: &Parsed, date: NaiveDate) -> bool
+    ensures {
+        p.now.isoyear ≡ None → p.now.isoyear_div_100 ≡ None → p.now.isoyear_mod_100 ≡ None → p.now.isoweek ≡ None
+        → p.now.weekday ≡ None → result ≡ true
+    }
+{
+    let week = date.iso_week();
+    let isoyear = week.year();
+    agrees_i(p.isoyear, isoyear as i64)
+        && agrees_part(p.isoyear_div_100, isoyear, true)
+        && agrees_part(p.isoyear_mod_100, isoyear, false)
+        && agrees(p.isoweek, week.week() as u64)
+        && agrees(p.weekday, date.weekday().num_days_from_monday() as u64)
+}
+
+/// The weeks that start on the weekday `start` (0 for Monday), as the crate counts them for `%U` and `%W`.
+fn weeks_from(date: NaiveDate, start: u32) -> u64
+    requires { start ≤ 6 }
+{
+    let since = (date.weekday().num_days_from_monday() + 7 - start) % 7;
+    (date.ordinal() as u64 + 6 - since as u64) / 7
+}
+
+fn verify_ordinal(p: &Parsed, date: NaiveDate) -> bool
+    ensures { p.now.ordinal ≡ None → p.now.week_from_sun ≡ None → p.now.week_from_mon ≡ None → result ≡ true }
+{
+    agrees(p.ordinal, date.ordinal() as u64)
+        && agrees(p.week_from_sun, weeks_from(date, 6))
+        && agrees(p.week_from_mon, weeks_from(date, 0))
+}
+
+/// The date of a week counted from the first `start` of the year (0 for Monday) and a weekday.
+fn resolve_week_date(year: i64, week: u64, weekday: u64, start: u32) -> Result<NaiveDate, ParseError>
+    requires { start ≤ 6 }
+{
+    if week > 53 || weekday > 6 || year < I32_MIN || year > I32_MAX {
+        return Err(ParseError::OutOfRange);
+    }
+    let Some(first) = NaiveDate::from_yo_opt(year as i32, 1) else { return Err(ParseError::OutOfRange) };
+    let first_week_start = 1 + ((start + 7 - first.weekday().num_days_from_monday()) % 7) as u64;
+    let day = (weekday + 7 - start as u64) % 7;
+    let base = first_week_start + week * 7 + day;
+    if base <= 7 {
+        return Err(ParseError::Impossible);
+    }
+    match NaiveDate::from_yo_opt(year as i32, (base - 7) as u32) {
+        Some(date) => Ok(date),
+        None => Err(ParseError::Impossible),
+    }
+}
+
+#[inline(always)]
+fn to_weekday(n: u64) -> Weekday {
+    Weekday::from_days_after_monday((n % 7) as u32)
+}
+
+/// The date that the fields make, as the crate's `Parsed::to_naive_date` makes it.
+pub(crate) fn to_naive_date(p: &Parsed) -> Result<NaiveDate, ParseError>
+    ensures ymd {
+        (y : ℤ) (m d n : ℕ) → specs.DateFields p.now y m d → specs.IsYear y → (m ≤ 12) → (d ≤ 31) → specs.ymd y m d ≡ Some n
+        → result ≡ Ok n
+    }
+{
+    let year = resolve_year(p.year, p.year_div_100, p.year_mod_100)?;
+    let isoyear = resolve_year(p.isoyear, p.isoyear_div_100, p.isoyear_mod_100)?;
+    let (verified, date) = if let (Some(y), Some(m), Some(d)) = (year, p.month, p.day) {
+        let date = if (y >= I32_MIN && y <= I32_MAX) && m <= 12 && d <= 31 {
+            NaiveDate::from_ymd_opt(y as i32, m as u32, d as u32)
+        } else {
+            None
+        };
+        let Some(date) = date else { return Err(ParseError::OutOfRange) };
+        (verify_isoweekdate(p, date) && verify_ordinal(p, date), date)
+    } else if let (Some(y), Some(o)) = (year, p.ordinal) {
+        let date = if (y >= I32_MIN && y <= I32_MAX) && o <= 366 { NaiveDate::from_yo_opt(y as i32, o as u32) } else { None };
+        let Some(date) = date else { return Err(ParseError::OutOfRange) };
+        (verify_ymd(p, date) && verify_isoweekdate(p, date) && verify_ordinal(p, date), date)
+    } else if let (Some(y), Some(w), Some(wd)) = (year, p.week_from_sun, p.weekday) {
+        let date = resolve_week_date(y, w, wd, 6)?;
+        (verify_ymd(p, date) && verify_isoweekdate(p, date) && verify_ordinal(p, date), date)
+    } else if let (Some(y), Some(w), Some(wd)) = (year, p.week_from_mon, p.weekday) {
+        let date = resolve_week_date(y, w, wd, 0)?;
+        (verify_ymd(p, date) && verify_isoweekdate(p, date) && verify_ordinal(p, date), date)
+    } else if let (Some(y), Some(w), Some(wd)) = (isoyear, p.isoweek, p.weekday) {
+        let date = if (y >= I32_MIN && y <= I32_MAX) && w <= 53 {
+            NaiveDate::from_isoywd_opt(y as i32, w as u32, to_weekday(wd))
+        } else {
+            None
+        };
+        let Some(date) = date else { return Err(ParseError::OutOfRange) };
+        (verify_ymd(p, date) && verify_ordinal(p, date), date)
+    } else {
+        return Err(ParseError::NotEnough);
+    };
+    if !verified {
+        return Err(ParseError::Impossible);
+    }
+    if let Some(q) = p.quarter {
+        if q != ((date.month() + 2) / 3) as u64 {
+            return Err(ParseError::Impossible);
+        }
+    }
+    Ok(date)
+}
+
+/// The time that the fields make, as the crate's `Parsed::to_naive_time` makes it.
+pub(crate) fn to_naive_time(p: &Parsed) -> Result<NaiveTime, ParseError>
+    ensures hms {
+        (h mi sec : ℕ) → p.now.hour_div_12 ≡ Some (h / 12) → p.now.hour_mod_12 ≡ Some (h % 12) → p.now.minute ≡ Some mi
+        → p.now.second ≡ Some sec → p.now.nanosecond ≡ None → (h ≤ 23) → (mi ≤ 59) → (sec ≤ 59)
+        → elim result [ | Ok t ↦ (t.secs ≡ h * 3600 + mi * 60 + sec) × (t.frac ≡ 0) | Err _ ↦ ⊥ ]
+    }
+{
+    let half = match p.hour_div_12 {
+        Some(v) => {
+            if v > 1 {
+                return Err(ParseError::OutOfRange);
+            }
+            v
+        }
+        None => return Err(ParseError::NotEnough),
+    };
+    let hour = match p.hour_mod_12 {
+        Some(v) => {
+            if v > 11 {
+                return Err(ParseError::OutOfRange);
+            }
+            v
+        }
+        None => return Err(ParseError::NotEnough),
+    };
+    let minute = match p.minute {
+        Some(v) => {
+            if v > 59 {
+                return Err(ParseError::OutOfRange);
+            }
+            v
+        }
+        None => return Err(ParseError::NotEnough),
+    };
+    let given = match p.second {
+        Some(v) => v,
+        None => 0,
+    };
+    let (second, mut nano) = if given <= 59 {
+        (given, 0)
+    } else if given == 60 {
+        (59, 1_000_000_000)
+    } else {
+        return Err(ParseError::OutOfRange);
+    };
+    if let Some(v) = p.nanosecond {
+        if v > 999_999_999 {
+            return Err(ParseError::OutOfRange);
+        }
+        if p.second.is_none() {
+            return Err(ParseError::NotEnough);
+        }
+        nano += v;
+    }
+    match NaiveTime::from_hms_nano_opt((half * 12 + hour) as u32, minute as u32, second as u32, nano as u32) {
+        Some(time) => Ok(time),
+        None => Err(ParseError::OutOfRange),
+    }
+}
+
+/// The date and time that the fields make, at an offset of `offset` seconds, as the crate's
+/// `Parsed::to_naive_datetime_with_offset` makes them: a timestamp must agree with the rest, and alone it gives them.
+pub(crate) fn to_naive_datetime(p: &Parsed, offset: i64) -> Result<NaiveDateTime, ParseError>
+    requires { (neg_ℤ (pos 2147483648) ≤ℤ offset) × (offset <ℤ pos 2147483648) }
+    ensures ymd_hms {
+        (y : ℤ) (m d h mi sec n : ℕ) → p.now ≡ specs.ymd_hms_fields y m d h mi sec → specs.IsYear y → (m ≤ 12) → (d ≤ 31)
+        → specs.ymd y m d ≡ Some n → (h ≤ 23) → (mi ≤ 59) → (sec ≤ 59)
+        → elim result [ | Ok dt ↦ (dt.date ≡ n) × (dt.time.secs ≡ h * 3600 + mi * 60 + sec) × (dt.time.frac ≡ 0) | Err _ ↦ ⊥ ]
+    }
+{
+    let date = to_naive_date(p);
+    let time = to_naive_time(p);
+    if let (Ok(date), Ok(time)) = (date, time) {
+        let datetime = date.and_time(time);
+        if let Some(given) = p.timestamp {
+            let Some(stamp) = datetime.timestamp().checked_sub(offset) else { return Err(ParseError::OutOfRange) };
+            if given != stamp && !(time.nanosecond() >= 1_000_000_000 && stamp < 9_223_372_036_854_775_807 && given == stamp + 1) {
+                return Err(ParseError::Impossible);
+            }
+        }
+        return Ok(datetime);
+    }
+    let Some(stamp) = p.timestamp else {
+        if let Err(e) = date {
+            return Err(e);
+        }
+        if let Err(e) = time {
+            return Err(e);
+        }
+        return Err(ParseError::NotEnough);
+    };
+    if let Err(ParseError::OutOfRange) = date {
+        return Err(ParseError::OutOfRange);
+    }
+    if let Err(ParseError::OutOfRange) = time {
+        return Err(ParseError::OutOfRange);
+    }
+    if let Err(ParseError::Impossible) = date {
+        return Err(ParseError::Impossible);
+    }
+    if let Err(ParseError::Impossible) = time {
+        return Err(ParseError::Impossible);
+    }
+    let Some(local) = stamp.checked_add(offset) else { return Err(ParseError::OutOfRange) };
+    let Some(mut datetime) = NaiveDateTime::from_timestamp_opt(local, 0) else {
+        return Err(ParseError::OutOfRange);
+    };
+    let mut q = *p;
+    if q.second == Some(60) {
+        let second = datetime.time().second();
+        if second == 0 {
+            let Some(earlier) = datetime.checked_sub_signed(TimeDelta::nanoseconds(1_000_000_000)) else {
+                return Err(ParseError::OutOfRange);
+            };
+            datetime = earlier;
+        } else if second != 59 {
+            return Err(ParseError::Impossible);
+        }
+    } else {
+        set_in(&mut q.second, datetime.time().second() as u64, 0, 60)?;
+    }
+    let d = datetime.date();
+    let t = datetime.time();
+    set_i(&mut q.year, d.year() as i64)?;
+    set_in(&mut q.ordinal, d.ordinal() as u64, 1, 366)?;
+    set_hour(&mut q, t.hour() as u64)?;
+    set_in(&mut q.minute, t.minute() as u64, 0, 59)?;
+    let date = to_naive_date(&q)?;
+    let time = to_naive_time(&q)?;
+    Ok(date.and_time(time))
+}
+
+/// The moment that the fields make, as the crate's `Parsed::to_datetime` makes it: the offset, or 0 with a
+/// timestamp and no offset.
+pub(crate) fn to_datetime(p: &Parsed) -> Result<DateTime<FixedOffset>, ParseError> {
+    let offset = match (p.offset, p.timestamp) {
+        (Some(o), _) => o,
+        (None, Some(_)) => 0,
+        (None, None) => return Err(ParseError::NotEnough),
+    };
+    if offset < I32_MIN || offset > I32_MAX {
+        return Err(ParseError::OutOfRange);
+    }
+    let local = to_naive_datetime(p, offset)?;
+    if offset <= -86_400 || offset >= 86_400 {
+        return Err(ParseError::OutOfRange);
+    }
+    let Some(fix) = FixedOffset::east_opt(offset as i32) else { return Err(ParseError::OutOfRange) };
+    let Some(west) = FixedOffset::east_opt(-offset as i32) else { return Err(ParseError::OutOfRange) };
+    match local.checked_add_offset(west) {
+        Some(utc) => Ok(DateTime::from_naive_utc_and_offset(utc, fix)),
+        None => Err(ParseError::Impossible),
+    }
+}
+
+impl NaiveDate {
+    /// The date of a text by a format of strftime items, as the crate's `parse_from_str` reads it.
+    /// It reads back every date from what `format` writes for `%Y-%m-%d`.
+    pub fn parse_from_str(s: &str, fmt: &str) -> Result<NaiveDate, ParseError>
+        ensures round_trip {
+            (n : ℕ) → fmt.now ≡ specs.ymd_format → specs.Shows n specs.ymd_format None None (Some s.now) → result ≡ Ok n
+        }
+    {
+        let p = parse(s, fmt)?;
+        to_naive_date(&p)
+    }
+}
+
+impl NaiveTime {
+    /// The time of a text by a format of strftime items, as the crate's `parse_from_str` reads it.
+    pub fn parse_from_str(s: &str, fmt: &str) -> Result<NaiveTime, ParseError> {
+        let p = parse(s, fmt)?;
+        to_naive_time(&p)
+    }
+}
+
+impl NaiveDateTime {
+    /// The date and time of a text by a format of strftime items, as the crate's `parse_from_str` reads them.
+    /// It reads back every date and time in whole seconds from what `format` writes for `%Y-%m-%d %H:%M:%S`.
+    pub fn parse_from_str(s: &str, fmt: &str) -> Result<NaiveDateTime, ParseError>
+        ensures round_trip {
+            (n : ℕ) (t : types.time-NaiveTime) → fmt.now ≡ specs.ymd_hms_format → t.secs < 86400 → t.frac ≡ 0
+            → specs.Shows n specs.ymd_hms_format (Some t) None (Some s.now)
+            → elim result [ | Ok dt ↦ (dt.date ≡ n) × (dt.time.secs ≡ t.secs) × (dt.time.frac ≡ 0) | Err _ ↦ ⊥ ]
+        }
+    {
+        let p = parse(s, fmt)?;
+        to_naive_datetime(&p, 0)
+    }
+}
+
+impl DateTime<FixedOffset> {
+    /// The moment of a text by a format of strftime items, which must give an offset or a timestamp, as the
+    /// crate's `parse_from_str` reads it.
+    pub fn parse_from_str(s: &str, fmt: &str) -> Result<DateTime<FixedOffset>, ParseError> {
+        let p = parse(s, fmt)?;
+        to_datetime(&p)
+    }
+}
+
+// ---- RFC 3339
+
+/// Two digits from `i` on.
+fn two_digits(s: &[u8], i: usize) -> Result<u32, ParseError>
+    requires { i < 4096 }
+    ensures { (v : ℕ) → (v < 100) → specs.Starts s.now i (specs.digits2 v) → result ≡ Ok v }
+{
+    let a = at(s, i);
+    let b = at(s, i + 1);
+    if a < 48 || a > 57 || b < 48 || b > 57 {
+        return Err(ParseError::Invalid);
+    }
+    Ok((a - 48) * 10 + (b - 48))
+}
+
+/// The year of the first four digits.
+fn four_digits(s: &[u8]) -> Result<u32, ParseError>
+    ensures range { elim result [ | Ok v ↦ v < 10000 | Err _ ↦ ⊤ ] }
+    ensures digits { (v : ℕ) → (v < 10000) → specs.Starts s.now 0 (specs.fixed 4 v) → result ≡ Ok v }
+{
+    let a = at(s, 0);
+    let b = at(s, 1);
+    let c = at(s, 2);
+    let d = at(s, 3);
+    if a < 48 || a > 57 || b < 48 || b > 57 || c < 48 || c > 57 || d < 48 || d > 57 {
+        return Err(ParseError::Invalid);
+    }
+    Ok((a - 48) * 1000 + (b - 48) * 100 + (c - 48) * 10 + (d - 48))
+}
+
+/// The nanoseconds of an optional `.` and digits, and where they end.
+fn fraction_at(s: &[u8], i: usize) -> Result<(u32, usize), ParseError>
+    ensures { elim result [ | Ok r ↦ r.0 < 1000000000 | Err _ ↦ ⊤ ] }
+    ensures written {
+        (v : ℕ) → (v < 1000000000) → specs.Starts s.now i (specs.auto_fraction v)
+        → (get_or s.now (i + length (specs.auto_fraction v)) 256 ≡ 43) ⊎ (get_or s.now (i + length (specs.auto_fraction v)) 256 ≡ 45)
+        → result ≡ Ok (v, i + length (specs.auto_fraction v))
+    }
+{
+    if at(s, i) != 46 {
+        return Ok((0, i));
+    }
+    if i >= s.len() {
+        return Err(ParseError::TooShort);
+    }
+    let (end, v) = nanosecond(s, i + 1)?;
+    if v >= 1_000_000_000 {
+        return Err(ParseError::OutOfRange);
+    }
+    Ok((v as u32, end))
+}
+
+/// The offset of `Z`, `z` or a signed `hh:mm`, in seconds east, and where it ends.
+fn zone_at(s: &[u8], i: usize) -> Result<(i32, usize), ParseError>
+    ensures { elim result [ | Ok r ↦ (neg_ℤ (pos 360000) ≤ℤ r.0) × (r.0 ≤ℤ pos 360000) | Err _ ↦ ⊤ ] }
+    ensures written {
+        (east : ℤ) → specs.InOffset east → (modulo east 60 ≡ 0) → specs.Starts s.now i (specs.zone_minutes true east)
+        → result ≡ Ok (east, i + 6)
+    }
+{
+    let a = at(s, i);
+    if a >= 256 {
+        return Err(ParseError::TooShort);
+    }
+    if a == 90 || a == 122 {
+        return Ok((0, i + 1));
+    }
+    let mut j = i;
+    let negative = if a == 43 {
+        j = i + 1;
+        false
+    } else if a == 45 {
+        j = i + 1;
+        true
+    } else if a == 0xE2 && room(s, i, 3) && at(s, i + 1) == 0x88 && at(s, i + 2) == 0x92 {
+        j = i + 3;
+        true
+    } else {
+        return Err(ParseError::Invalid);
+    };
+    if !room(s, j, 2) {
+        return Err(ParseError::TooShort);
+    }
+    let h1 = at(s, j);
+    let h2 = at(s, j + 1);
+    if h1 < 48 || h1 > 57 || h2 < 48 || h2 > 57 {
+        return Err(ParseError::Invalid);
+    }
+    let hours = ((h1 - 48) * 10 + (h2 - 48)) as i32;
+    let c = at(s, j + 2);
+    if c >= 256 {
+        return Err(ParseError::TooShort);
+    }
+    if c != 58 {
+        return Err(ParseError::Invalid);
+    }
+    if !room(s, j + 3, 2) {
+        return Err(ParseError::TooShort);
+    }
+    let m1 = at(s, j + 3);
+    let m2 = at(s, j + 4);
+    if m2 < 48 || m2 > 57 || m1 < 48 || m1 > 57 {
+        return Err(ParseError::Invalid);
+    }
+    if m1 > 53 {
+        return Err(ParseError::OutOfRange);
+    }
+    let minutes = ((m1 - 48) * 10 + (m2 - 48)) as i32;
+    let seconds = hours * 3_600 + minutes * 60;
+    Ok((if negative { -seconds } else { seconds }, j + 5))
+}
+
+/// Reads a moment as the crate's `parse_from_rfc3339` does: `YYYY-MM-DD`, `T`, `t` or a space, `hh:mm:ss` with the
+/// second 60 for a leap second, an optional `.` and digits, and `Z`, `z` or a signed `hh:mm`.
+pub(crate) fn read_rfc3339(s: &[u8]) -> Result<DateTime<FixedOffset>, ParseError>
+    ensures read {
+        (y m d h mi sec v n u : ℕ) (east : ℤ) → s.now ≡ specs.rfc_text y m d h mi sec v east → (y < 10000) → (m < 100)
+        → (d < 100) → (h < 100) → (mi < 100) → (sec < 100) → (v < 1000000000) → specs.InOffset east
+        → (modulo east 60 ≡ 0) → specs.ymd (pos y) m d ≡ Some n
+        → specs.hms_ok h mi (specs.leap_sec sec) (specs.leap_nano sec v) ≡ true
+        → specs.offset_day n (h * 3600 + mi * 60 + specs.leap_sec sec) (neg_ℤ east) ≡ Some u
+        → elim result [
+            | Ok r ↦ (r.utc.date ≡ u)
+                × (r.utc.time.secs ≡ specs.offset_secs (h * 3600 + mi * 60 + specs.leap_sec sec) (neg_ℤ east))
+                × (r.utc.time.frac ≡ specs.leap_nano sec v) × (r.offset.east ≡ east)
+            | Err _ ↦ ⊥
+          ]
+    }
+{
+    if s.len() < 19 {
+        return Err(ParseError::TooShort);
+    }
+    let year = four_digits(s)?;
+    if at(s, 4) != 45 {
+        return Err(ParseError::Invalid);
+    }
+    let month = two_digits(s, 5)?;
+    if at(s, 7) != 45 {
+        return Err(ParseError::Invalid);
+    }
+    let day = two_digits(s, 8)?;
+    let Some(date) = NaiveDate::from_ymd_opt(year as i32, month, day) else { return Err(ParseError::OutOfRange) };
+    let t = at(s, 10);
+    if t != 84 && t != 116 && t != 32 {
+        return Err(ParseError::Invalid);
+    }
+    let hour = two_digits(s, 11)?;
+    if at(s, 13) != 58 {
+        return Err(ParseError::Invalid);
+    }
+    let min = two_digits(s, 14)?;
+    if at(s, 16) != 58 {
+        return Err(ParseError::Invalid);
+    }
+    let read_sec = two_digits(s, 17)?;
+    let sec = if read_sec == 60 { 59 } else { read_sec };
+    let leap = if read_sec == 60 { 1_000_000_000 } else { 0 };
+    let (fraction, i) = fraction_at(s, 19)?;
+    let Some(time) = NaiveTime::from_hms_nano_opt(hour, min, sec, leap + fraction) else {
+        return Err(ParseError::OutOfRange);
+    };
+    let (east, end) = zone_at(s, i)?;
+    if end < s.len() {
+        return Err(ParseError::TooLong);
+    }
+    let Some(offset) = FixedOffset::east_opt(east) else { return Err(ParseError::OutOfRange) };
+    let local = NaiveDateTime::new(date, time);
+    let Some(utc) = local.checked_add_offset(FixedOffset { east: -east }) else { return Err(ParseError::OutOfRange) };
+    Ok(DateTime::from_naive_utc_and_offset(utc, offset))
+}

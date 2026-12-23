@@ -1,0 +1,29 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use next_week-returns-goal, read_back-returns-goal
+from Rattle.chrono.specs.Lemmas use week_later
+from RattleGenerated.Prelude use Ok, Some, inl, inr, pos, refl, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub next_week-returns {𝓁} : next_week-returns-goal {𝓁}
+next_week-returns known later is =
+    week_later known.args.date later (grind (known.checked_add_days.ensures.value, known.new.ensures.value, is))
+
+pub read_back-returns {𝓁} : read_back-returns-goal {𝓁}
+read_back-returns known back is =
+    elim known.match-parse_from_str.branch [
+      inl way ↦
+        let shows = known.format-text.ensures.value in
+        let text_is = known.deref.ensures.value in
+        let got = known.parse_from_str.ensures.round_trip known.args.date refl
+            (shows.0, shows.1, grind (shows.2, known.in-Ok.is, text_is)) in
+        grind (got, way.in-Ok-parse_from_str.is, way.value-is, is)
+    | inr way ↦ absurd (grind (way.value-is, is))
+    ]

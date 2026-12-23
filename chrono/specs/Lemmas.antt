@@ -1,0 +1,19 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about dates for the proofs of programs that use them.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from Rattle.chrono.specs.Calendar use weekday_of
+from Rattle.chrono.specs.Dates use shift
+from RattleGenerated.Prelude use Option, Some, pos, ℤ, ◌+ℤ◌, ◌≡◌
+from RattleIntegers.Proofs.Integer use integers
+
+-- A date so many days later is that many days on: its day number is the sum.
+pub shift_is : (d n : ℕ) (k : ℤ) → shift d k ≡ Some n → pos n ≡ pos d +ℤ k
+shift_is d n k is = grind (integers, is)
+
+-- A week later is the same day of the week.
+pub week_later : (d n : ℕ) → shift d (pos 7) ≡ Some n → weekday_of n ≡ weekday_of d
+week_later d n is =
+    let sum : n ≡ d + 7 = grind (integers, shift_is d n (pos 7) is) in
+    grind (sum)

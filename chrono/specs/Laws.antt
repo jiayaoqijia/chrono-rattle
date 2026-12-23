@@ -1,0 +1,8 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions, for proofs here and for callers.
+
+pub mod Calendar
+pub mod Packed
+pub mod Years

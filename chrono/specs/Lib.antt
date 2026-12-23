@@ -1,0 +1,27 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the contracts mean. `Calendar` says which day a date is, and the other files what each function gives.
+
+pub mod Calendar
+pub mod Dates
+pub mod Deltas
+pub mod Times
+pub mod Moments
+pub mod Spans
+pub mod Formats
+pub mod Parses
+-- A reader of the contracts can skip `Laws`.
+pub mod Laws
+pub mod Lemmas
+pub mod Units
+
+pub from Calendar use *
+pub from Dates use *
+pub from Deltas use *
+pub from Times use *
+pub from Moments use *
+pub from Spans use *
+pub from Formats use *
+pub from Parses use *
+pub from Units use *

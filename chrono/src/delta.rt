@@ -1,0 +1,312 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A span of time, signed, to the nanosecond.
+
+use std::marker::Model;
+
+ghost { from RattleIntegers.Integer use eqb_ℤ, magnitude, neg_ℤ };
+
+/// A span of time of at most `i64::MAX` milliseconds either way, as seconds and the nanoseconds after them. A contract
+/// sees its nanoseconds, an integer, and `specs.InDelta` holds for them.
+#[derive(Clone, Copy, Debug)]
+pub struct TimeDelta {
+    secs: i64,
+    nanos: u32,
+
+    ghost is_known: { (nanos < 1000000000) × specs.InDelta (secs *ℤ pos 1000000000 +ℤ pos nanos) },
+}
+
+impl Model for TimeDelta {
+    ghost Value = { ℤ };
+    ghost TimeDelta = { λ secs nanos. secs *ℤ pos 1000000000 +ℤ pos nanos };
+}
+
+impl TimeDelta {
+    /// `i64::MAX` milliseconds
+    pub const MAX: TimeDelta = TimeDelta { secs: 9_223_372_036_854_775, nanos: 807_000_000 };
+
+    /// `-i64::MAX` milliseconds
+    pub const MIN: TimeDelta = TimeDelta { secs: -9_223_372_036_854_776, nanos: 193_000_000 };
+
+    /// No time.
+    #[inline]
+    pub fn zero() -> TimeDelta
+        ensures { result ≡ pos 0 }
+    {
+        TimeDelta { secs: 0, nanos: 0 }
+    }
+
+    /// Whether it is no time.
+    #[inline]
+    pub fn is_zero(&self) -> bool
+        ensures { result ≡ eqb_ℤ self.now (pos 0) }
+    {
+        self.secs == 0 && self.nanos == 0
+    }
+
+    /// The seconds and the nanoseconds after them, if the nanoseconds are below 10^9 and the span is not too long.
+    #[inline]
+    pub fn new(secs: i64, nanos: u32) -> Option<TimeDelta>
+        ensures { result ≡ cond (ltb nanos 1000000000) (specs.in_delta (secs *ℤ pos 1000000000 +ℤ pos nanos)) None }
+    {
+        if nanos >= 1_000_000_000
+            || secs < -9_223_372_036_854_776
+            || secs > 9_223_372_036_854_775
+            || (secs == 9_223_372_036_854_775 && nanos > 807_000_000)
+            || (secs == -9_223_372_036_854_776 && nanos < 193_000_000)
+        {
+            return None;
+        }
+        Some(TimeDelta { secs, nanos })
+    }
+
+    /// So many weeks, if the span is not too long.
+    #[inline]
+    pub fn try_weeks(weeks: i64) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (weeks *ℤ pos 604800000000000) }
+    {
+        if weeks < -15_250_284_452 || weeks > 15_250_284_452 {
+            return None;
+        }
+        Some(TimeDelta { secs: weeks * 604_800, nanos: 0 })
+    }
+
+    /// So many days, if the span is not too long.
+    #[inline]
+    pub fn try_days(days: i64) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (days *ℤ pos 86400000000000) }
+    {
+        if days < -106_751_991_167 || days > 106_751_991_167 {
+            return None;
+        }
+        Some(TimeDelta { secs: days * 86_400, nanos: 0 })
+    }
+
+    /// So many hours, if the span is not too long.
+    #[inline]
+    pub fn try_hours(hours: i64) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (hours *ℤ pos 3600000000000) }
+    {
+        if hours < -2_562_047_788_015 || hours > 2_562_047_788_015 {
+            return None;
+        }
+        Some(TimeDelta { secs: hours * 3_600, nanos: 0 })
+    }
+
+    /// So many minutes, if the span is not too long.
+    #[inline]
+    pub fn try_minutes(minutes: i64) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (minutes *ℤ pos 60000000000) }
+    {
+        if minutes < -153_722_867_280_912 || minutes > 153_722_867_280_912 {
+            return None;
+        }
+        Some(TimeDelta { secs: minutes * 60, nanos: 0 })
+    }
+
+    /// So many seconds, if the span is not too long.
+    #[inline]
+    pub fn try_seconds(seconds: i64) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (seconds *ℤ pos 1000000000) }
+    {
+        if seconds < -9_223_372_036_854_775 || seconds > 9_223_372_036_854_775 {
+            return None;
+        }
+        Some(TimeDelta { secs: seconds, nanos: 0 })
+    }
+
+    /// So many milliseconds, unless they are `i64::MIN`.
+    #[inline]
+    pub fn try_milliseconds(milliseconds: i64) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (milliseconds *ℤ pos 1000000) }
+    {
+        if milliseconds < -9_223_372_036_854_775_807 {
+            return None;
+        }
+        let secs = milliseconds / 1_000;
+        let rest = milliseconds % 1_000;
+        if rest < 0 {
+            return Some(TimeDelta { secs: secs - 1, nanos: ((rest + 1_000) * 1_000_000) as u32 });
+        }
+        Some(TimeDelta { secs, nanos: (rest * 1_000_000) as u32 })
+    }
+
+    /// So many microseconds. Every `i64` of them fits.
+    #[inline]
+    pub fn microseconds(microseconds: i64) -> TimeDelta
+        ensures { result ≡ microseconds *ℤ pos 1000 }
+    {
+        let secs = microseconds / 1_000_000;
+        let rest = microseconds % 1_000_000;
+        if rest < 0 {
+            return TimeDelta { secs: secs - 1, nanos: ((rest + 1_000_000) * 1_000) as u32 };
+        }
+        TimeDelta { secs, nanos: (rest * 1_000) as u32 }
+    }
+
+    /// So many nanoseconds. Every `i64` of them fits.
+    #[inline]
+    pub fn nanoseconds(nanos: i64) -> TimeDelta
+        ensures { result ≡ nanos }
+    {
+        let secs = nanos / 1_000_000_000;
+        let rest = nanos % 1_000_000_000;
+        if rest < 0 {
+            return TimeDelta { secs: secs - 1, nanos: (rest + 1_000_000_000) as u32 };
+        }
+        TimeDelta { secs, nanos: rest as u32 }
+    }
+
+    /// The whole seconds, rounded toward 0.
+    #[inline]
+    pub fn num_seconds(&self) -> i64
+        ensures { result ≡ specs.tdiv self.now 1000000000 }
+        ensures range { specs.InDelta self.now }
+    {
+        if self.secs < 0 && self.nanos > 0 { self.secs + 1 } else { self.secs }
+    }
+
+    /// The whole minutes, rounded toward 0.
+    #[inline]
+    pub fn num_minutes(&self) -> i64
+        ensures { result ≡ specs.tdiv self.now 60000000000 }
+    {
+        self.num_seconds() / 60
+    }
+
+    /// The whole hours, rounded toward 0.
+    #[inline]
+    pub fn num_hours(&self) -> i64
+        ensures { result ≡ specs.tdiv self.now 3600000000000 }
+    {
+        self.num_seconds() / 3_600
+    }
+
+    /// The whole days, rounded toward 0.
+    #[inline]
+    pub fn num_days(&self) -> i64
+        ensures { result ≡ specs.tdiv self.now 86400000000000 }
+    {
+        self.num_seconds() / 86_400
+    }
+
+    /// The whole weeks, rounded toward 0.
+    #[inline]
+    pub fn num_weeks(&self) -> i64
+        ensures { result ≡ specs.tdiv self.now 604800000000000 }
+    {
+        self.num_seconds() / 604_800
+    }
+
+    /// The nanoseconds after the whole seconds, with the sign of the span.
+    #[inline]
+    pub fn subsec_nanos(&self) -> i32
+        ensures { result ≡ self.now -ℤ specs.tdiv self.now 1000000000 *ℤ pos 1000000000 }
+    {
+        if self.secs < 0 && self.nanos > 0 { self.nanos as i32 - 1_000_000_000 } else { self.nanos as i32 }
+    }
+
+    /// The whole milliseconds, rounded toward 0.
+    #[inline]
+    pub fn num_milliseconds(&self) -> i64
+        ensures { result ≡ specs.tdiv self.now 1000000 }
+    {
+        self.num_seconds() * 1_000 + (self.subsec_nanos() / 1_000_000) as i64
+    }
+
+    /// The whole microseconds, rounded toward 0, if an `i64` holds them.
+    #[inline]
+    pub fn num_microseconds(&self) -> Option<i64>
+        ensures { result ≡ specs.in_i64 (specs.tdiv self.now 1000) }
+    {
+        let seconds = self.num_seconds();
+        if seconds < -9_223_372_036_854 || seconds > 9_223_372_036_854 {
+            return None;
+        }
+        let micros = (self.subsec_nanos() / 1_000) as i64;
+        if (seconds == 9_223_372_036_854 && micros > 775_807) || (seconds == -9_223_372_036_854 && micros < -775_808) {
+            return None;
+        }
+        Some(seconds * 1_000_000 + micros)
+    }
+
+    /// The nanoseconds, if an `i64` holds them.
+    #[inline]
+    pub fn num_nanoseconds(&self) -> Option<i64>
+        ensures { result ≡ specs.in_i64 self.now }
+    {
+        let seconds = self.num_seconds();
+        if seconds < -9_223_372_036 || seconds > 9_223_372_036 {
+            return None;
+        }
+        let nanos = self.subsec_nanos() as i64;
+        if (seconds == 9_223_372_036 && nanos > 854_775_807) || (seconds == -9_223_372_036 && nanos < -854_775_808) {
+            return None;
+        }
+        Some(seconds * 1_000_000_000 + nanos)
+    }
+
+    /// The sum, if it is not too long.
+    #[inline]
+    pub fn checked_add(&self, rhs: &TimeDelta) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (self.now +ℤ rhs.now) }
+    {
+        let nanos = self.nanos + rhs.nanos;
+        if nanos >= 1_000_000_000 {
+            return TimeDelta::new(self.secs + rhs.secs + 1, nanos - 1_000_000_000);
+        }
+        TimeDelta::new(self.secs + rhs.secs, nanos)
+    }
+
+    /// The difference, if it is not too long.
+    #[inline]
+    pub fn checked_sub(&self, rhs: &TimeDelta) -> Option<TimeDelta>
+        ensures { result ≡ specs.in_delta (self.now -ℤ rhs.now) }
+    {
+        if self.nanos < rhs.nanos {
+            return TimeDelta::new(self.secs - rhs.secs - 1, self.nanos + 1_000_000_000 - rhs.nanos);
+        }
+        TimeDelta::new(self.secs - rhs.secs, self.nanos - rhs.nanos)
+    }
+
+    /// The span without its sign.
+    #[inline]
+    pub fn abs(&self) -> TimeDelta
+        ensures { result ≡ pos (magnitude self.now) }
+    {
+        if self.secs < 0 && self.nanos > 0 {
+            return TimeDelta { secs: -self.secs - 1, nanos: 1_000_000_000 - self.nanos };
+        }
+        TimeDelta { secs: if self.secs < 0 { -self.secs } else { self.secs }, nanos: self.nanos }
+    }
+
+    /// The span the other way.
+    #[inline]
+    pub fn negate(&self) -> TimeDelta
+        ensures { result ≡ neg_ℤ self.now }
+    {
+        if self.nanos > 0 {
+            return TimeDelta { secs: -self.secs - 1, nanos: 1_000_000_000 - self.nanos };
+        }
+        TimeDelta { secs: -self.secs, nanos: 0 }
+    }
+
+    /// The span of so many seconds and nanoseconds, which it holds.
+    #[inline(always)]
+    pub(crate) fn from_parts(secs: i64, nanos: u32) -> TimeDelta
+        requires { (nanos < 1000000000) × specs.InDelta (secs *ℤ pos 1000000000 +ℤ pos nanos) }
+        ensures { result ≡ secs *ℤ pos 1000000000 +ℤ pos nanos }
+    {
+        TimeDelta { secs, nanos }
+    }
+
+    /// The seconds, which may be below 0, and the nanoseconds after them, from 0 to 999,999,999.
+    #[inline(always)]
+    pub(crate) fn parts(&self) -> (i64, u32)
+        ensures { (result.0 *ℤ pos 1000000000 +ℤ pos result.1 ≡ self.now) × (result.1 < 1000000000) }
+        ensures range { specs.InDelta self.now }
+    {
+        (self.secs, self.nanos)
+    }
+}

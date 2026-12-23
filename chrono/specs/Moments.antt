@@ -1,0 +1,33 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Offsets, timestamps and the local time of a moment.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.chrono.specs.Calendar use epoch_day
+from Rattle.chrono.specs.Dates use shift
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ◌≡◌
+
+abbrev pub InOffset : ℤ → Type 0
+InOffset east = (neg_ℤ (pos 86400) <ℤ east) × (east <ℤ pos 86400)
+
+abbrev pub offset_ok : ℤ → Bool
+offset_ok east = ltb_ℤ (neg_ℤ (pos 86400)) east && ltb_ℤ east (pos 86400)
+
+-- The seconds since 1970-01-01 00:00:00 of a day and a second of it
+abbrev pub stamp : (days secs : ℕ) → ℤ
+stamp days secs = (pos days -ℤ pos epoch_day) *ℤ pos 86400 +ℤ pos secs
+
+-- The day of the time of day `secs` moved by `east` seconds
+abbrev pub offset_day : (days secs : ℕ) (east : ℤ) → Option ℕ
+offset_day days secs east = shift days (floor_div (pos secs +ℤ east) 86400)
+
+abbrev pub offset_secs : (secs : ℕ) (east : ℤ) → ℕ
+offset_secs secs east = modulo (pos secs +ℤ east) 86400
+
+abbrev pub is_some : Option ℕ → Bool
+is_some (Some _) = true
+is_some None = false

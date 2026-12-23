@@ -1,0 +1,54 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Plans a meeting a week after a date, proves that it falls on the same day of the week, writes the date with
+//! strftime items and reads it back, and writes the moment as RFC 3339.
+
+#![targets("x86_64-linux")]
+
+use chrono::{DateTime, Days, FixedOffset, NaiveDate, NaiveDateTime, Weekday};
+
+ghost { from Rattle.chrono.specs use weekday_of };
+
+/// The date a week later, if it is in the range. The contract follows from that of `checked_add_days` and the
+/// lemma `week_later` of chrono.
+#[total]
+pub fn next_week(date: NaiveDate) -> Option<NaiveDate>
+    ensures { (later : _) → result ≡ Some later → weekday_of later ≡ weekday_of date }
+{
+    date.checked_add_days(Days::new(7))
+}
+
+/// The date written as `%Y-%m-%d` and read back. The contracts of `format` and `parse_from_str` say that the day
+/// read back is the day written, for every date of the range.
+#[total]
+pub fn read_back(date: NaiveDate) -> Option<NaiveDate>
+    ensures { (back : _) → result ≡ Some back → back ≡ date }
+{
+    let Ok(text) = date.format("%Y-%m-%d") else { return None };
+    match NaiveDate::parse_from_str(&text, "%Y-%m-%d") {
+        Ok(back) => Some(back),
+        Err(_) => None,
+    }
+}
+
+#[unconfined]
+fn main() {
+    let date = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+    let later = next_week(date).unwrap();
+    println!("{}-{}-{} is a {}", later.year(), later.month(), later.day(),
+        if later.weekday() == Weekday::Wed { "Wednesday" } else { "different day" });
+    println!("{}", later.format("%A %e %B %Y, week %V").unwrap());
+    let back = read_back(later).unwrap();
+    println!("read back as day {} from the common era", back.num_days_from_ce());
+    let parsed = NaiveDateTime::parse_from_str("2026-12-30 09:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
+    println!("{}", parsed.format("%d/%m/%y %I:%M %p").unwrap());
+    let moment = DateTime::from_timestamp(1_798_000_000, 250_000_000).unwrap();
+    let there = moment.with_timezone(&FixedOffset::east_opt(8 * 3_600).unwrap());
+    let text = there.to_rfc3339();
+    println!("{}", text);
+    let back = DateTime::parse_from_rfc3339(&text).unwrap();
+    println!("read back: {} s, {} ns", back.timestamp(), back.timestamp_subsec_nanos());
+    let span = back.signed_duration_since(&moment);
+    println!("difference: {} s", span.num_seconds());
+}

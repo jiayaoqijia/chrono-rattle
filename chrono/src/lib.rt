@@ -1,0 +1,28 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Dates and times of the proleptic Gregorian calendar, after the Rust crate `chrono`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calendar;
+mod date;
+mod datetime;
+mod delta;
+mod format;
+mod offset;
+mod parse;
+mod text;
+mod time;
+mod traits;
+mod weekday;
+
+pub use date::{Days, IsoWeek, Months, NaiveDate};
+pub use datetime::{DateTime, NaiveDateTime};
+pub use delta::TimeDelta;
+pub use offset::{FixedOffset, Offset, Utc};
+pub use text::ParseError;
+pub use time::NaiveTime;
+pub use traits::{Datelike, Timelike};
+pub use weekday::Weekday;

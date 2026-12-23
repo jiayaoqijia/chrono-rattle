@@ -1,0 +1,262 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A date with a time of day, and a moment with its offset.
+
+use crate::date::NaiveDate;
+use crate::delta::TimeDelta;
+use crate::offset::{FixedOffset, Offset, Utc};
+use crate::time::NaiveTime;
+
+ghost { from RattleIntegers.Integer use floor_div, modulo, neg_ℤ };
+
+/// A date and a time of day, with no offset. A contract sees the date's day number and the time's seconds and
+/// nanoseconds.
+#[derive(Clone, Copy)]
+pub struct NaiveDateTime {
+    pub(crate) date: NaiveDate,
+    pub(crate) time: NaiveTime,
+}
+
+impl NaiveDateTime {
+    /// The date with the time.
+    #[inline]
+    pub fn new(date: NaiveDate, time: NaiveTime) -> NaiveDateTime
+        ensures { (result.date ≡ date) × (result.time ≡ time) }
+    {
+        NaiveDateTime { date, time }
+    }
+
+    /// The date.
+    #[inline]
+    pub fn date(&self) -> NaiveDate
+        ensures { result ≡ self.now.date }
+    {
+        self.date
+    }
+
+    /// The time of day.
+    #[inline]
+    pub fn time(&self) -> NaiveTime
+        ensures { result ≡ self.now.time }
+    {
+        self.time
+    }
+
+    /// The seconds since 1970-01-01 00:00:00, a leap second counted as the second before it.
+    #[inline]
+    pub fn timestamp(&self) -> i64
+        ensures { result ≡ specs.stamp self.now.date self.now.time.secs }
+    {
+        self.date.to_epoch_days() as i64 * 86_400 + self.time.secs as i64
+    }
+
+    /// The date and time so many seconds and nanoseconds after 1970-01-01 00:00:00, if the date is in the range and
+    /// the nanoseconds make a time: below 10^9, or below 2·10^9 in the second 59 of a minute for a leap second.
+    #[inline]
+    pub fn from_timestamp_opt(secs: i64, nsecs: u32) -> Option<NaiveDateTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.stamp t.date t.time.secs ≡ secs) × (t.time.frac ≡ nsecs)
+              | None ↦ (specs.secs_ok (modulo secs 86400) nsecs ≡ false)
+                  ⊎ (specs.shift specs.epoch_day (floor_div secs 86400) ≡ None)
+            ]
+        }
+    {
+        let days = secs.div_euclid(86_400);
+        let in_day = secs.rem_euclid(86_400) as u32;
+        if days < -2_000_000_000 || days > 2_000_000_000 {
+            return None;
+        }
+        let Some(date) = NaiveDate::from_epoch_days(days as i32) else { return None };
+        let Some(time) = NaiveTime::from_num_seconds_from_midnight_opt(in_day, nsecs) else { return None };
+        Some(NaiveDateTime { date, time })
+    }
+
+    /// The moment later by the span, if its date is in the range. Out of a leap second, a move forward counts from
+    /// the second 59 and a move back from the next second, as in the crate.
+    #[inline]
+    pub fn checked_add_signed(self, rhs: TimeDelta) -> Option<NaiveDateTime>
+        ensures {
+            elim result [
+              | Some r ↦ specs.Moves self.time rhs r.time × (specs.shift self.date (specs.days_passed self.time rhs) ≡ Some r.date)
+              | None ↦ specs.shift self.date (specs.days_passed self.time rhs) ≡ None
+            ]
+        }
+    {
+        let (time, rest) = self.time.overflowing_add_signed(rhs);
+        let Some(date) = self.date.add_days(rest / 86_400) else { return None };
+        Some(NaiveDateTime { date, time })
+    }
+
+    /// The moment earlier by the span, if its date is in the range.
+    #[inline]
+    pub fn checked_sub_signed(self, rhs: TimeDelta) -> Option<NaiveDateTime>
+        ensures {
+            elim result [
+              | Some r ↦ specs.Moves self.time (neg_ℤ rhs) r.time
+                  × (specs.shift self.date (specs.days_passed self.time (neg_ℤ rhs)) ≡ Some r.date)
+              | None ↦ specs.shift self.date (specs.days_passed self.time (neg_ℤ rhs)) ≡ None
+            ]
+        }
+    {
+        self.checked_add_signed(rhs.negate())
+    }
+
+    /// The span from the other moment to this one. Across a leap second, it counts as the crate does.
+    #[inline]
+    pub fn signed_duration_since(self, rhs: NaiveDateTime) -> TimeDelta
+        ensures { result ≡ specs.since self.date self.time rhs.date rhs.time }
+    {
+        let days = self.date.days() as i64 - rhs.date.days() as i64;
+        let mut secs = days * 86_400 + self.time.secs as i64 - rhs.time.secs as i64;
+        let frac = self.time.frac as i64 - rhs.time.frac as i64;
+        if self.time.secs > rhs.time.secs && rhs.time.frac >= 1_000_000_000 {
+            secs += 1;
+        } else if self.time.secs < rhs.time.secs && self.time.frac >= 1_000_000_000 {
+            secs -= 1;
+        }
+        let whole = secs + frac.div_euclid(1_000_000_000);
+        let part = frac.rem_euclid(1_000_000_000) as u32;
+        TimeDelta::from_parts(whole, part)
+    }
+
+    /// The date and time moved by the offset, if the date is in the range.
+    #[inline]
+    pub fn checked_add_offset(self, rhs: FixedOffset) -> Option<NaiveDateTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.offset_day self.date self.time.secs rhs.east ≡ Some t.date)
+                  × (t.time.secs ≡ specs.offset_secs self.time.secs rhs.east) × (t.time.frac ≡ self.time.frac)
+              | None ↦ specs.offset_day self.date self.time.secs rhs.east ≡ None
+            ]
+        }
+    {
+        let secs = self.time.secs as i64 + rhs.east as i64;
+        let days = secs.div_euclid(86_400);
+        let in_day = secs.rem_euclid(86_400) as u32;
+        let Some(date) = self.date.add_days(days) else { return None };
+        Some(NaiveDateTime { date, time: NaiveTime { secs: in_day, frac: self.time.frac } })
+    }
+
+    /// The moment in UTC.
+    #[inline]
+    pub fn and_utc(&self) -> DateTime<Utc>
+        ensures { result.utc ≡ self.now }
+    {
+        DateTime { utc: *self, offset: Utc }
+    }
+}
+
+/// A moment, kept in UTC, with the offset of its local time. A contract sees `utc` and `offset`.
+#[derive(Clone, Copy)]
+#[keyed_by(Offset)]
+pub struct DateTime<Tz: Offset> {
+    utc: NaiveDateTime,
+    offset: Tz,
+}
+
+impl DateTime<Utc> {
+    /// The moment so many seconds and nanoseconds after 1970-01-01 00:00:00 UTC, as `NaiveDateTime` makes it.
+    #[inline]
+    pub fn from_timestamp(secs: i64, nsecs: u32) -> Option<DateTime<Utc>> {
+        let Some(utc) = NaiveDateTime::from_timestamp_opt(secs, nsecs) else { return None };
+        Some(DateTime { utc, offset: Utc })
+    }
+}
+
+impl<Tz: Offset> DateTime<Tz> {
+    /// The moment at the date and time in UTC, with the offset.
+    #[inline]
+    pub fn from_naive_utc_and_offset(utc: NaiveDateTime, offset: Tz) -> DateTime<Tz>
+        ensures { (result.utc ≡ utc) × (result.offset ≡ offset) }
+    {
+        DateTime { utc, offset }
+    }
+
+    /// The date and time in UTC.
+    #[inline]
+    pub fn naive_utc(&self) -> NaiveDateTime
+        ensures { result ≡ self.now.utc }
+    {
+        self.utc
+    }
+
+    /// The offset.
+    #[inline]
+    pub fn offset(&self) -> Tz
+        ensures { result ≡ self.now.offset }
+    {
+        self.offset
+    }
+
+    /// The date and time at the offset, if its date is in the range: only at the two ends of the range can it fall
+    /// outside, where the crate goes on past its range.
+    #[inline]
+    pub fn naive_local(&self) -> Option<NaiveDateTime> {
+        self.utc.checked_add_offset(self.offset.fix())
+    }
+
+    /// The seconds since 1970-01-01 00:00:00 UTC.
+    #[inline]
+    pub fn timestamp(&self) -> i64
+        ensures { result ≡ specs.stamp self.now.utc.date self.now.utc.time.secs }
+    {
+        self.utc.timestamp()
+    }
+
+    /// The nanoseconds after the second, up to 1,999,999,999 in a leap second.
+    #[inline]
+    pub fn timestamp_subsec_nanos(&self) -> u32
+        ensures { result ≡ self.now.utc.time.frac }
+    {
+        self.utc.time.frac
+    }
+
+    /// The same moment at another offset.
+    #[inline]
+    pub fn with_timezone<Tz2: Offset>(&self, tz: &Tz2) -> DateTime<Tz2>
+        ensures { (result.utc ≡ self.now.utc) × (result.offset ≡ tz.now) }
+    {
+        DateTime { utc: self.utc, offset: *tz }
+    }
+
+    /// The same moment with its offset as a `FixedOffset`.
+    #[inline]
+    pub fn fixed_offset(&self) -> DateTime<FixedOffset>
+        ensures { (result.utc ≡ self.now.utc) × (result.offset.east ≡ Tz-Offset.east_of self.now.offset) }
+    {
+        DateTime { utc: self.utc, offset: self.offset.fix() }
+    }
+
+    /// The same moment in UTC.
+    #[inline]
+    pub fn to_utc(&self) -> DateTime<Utc>
+        ensures { result.utc ≡ self.now.utc }
+    {
+        DateTime { utc: self.utc, offset: Utc }
+    }
+
+    /// The span from the other moment to this one.
+    #[inline]
+    pub fn signed_duration_since<Tz2: Offset>(&self, rhs: &DateTime<Tz2>) -> TimeDelta
+        ensures { result ≡ specs.since self.now.utc.date self.now.utc.time rhs.now.utc.date rhs.now.utc.time }
+    {
+        self.utc.signed_duration_since(rhs.utc)
+    }
+
+    /// The moment later by the span, if it is in the range.
+    #[inline]
+    pub fn checked_add_signed(&self, rhs: TimeDelta) -> Option<DateTime<Tz>>
+        ensures {
+            elim result [
+              | Some r ↦ specs.Moves self.now.utc.time rhs r.utc.time
+                  × (specs.shift self.now.utc.date (specs.days_passed self.now.utc.time rhs) ≡ Some r.utc.date)
+              | None ↦ specs.shift self.now.utc.date (specs.days_passed self.now.utc.time rhs) ≡ None
+            ]
+        }
+    {
+        let Some(utc) = self.utc.checked_add_signed(rhs) else { return None };
+        Some(DateTime { utc, offset: self.offset })
+    }
+}

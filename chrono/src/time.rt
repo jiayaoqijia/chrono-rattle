@@ -1,0 +1,181 @@
+// Copyright 2026 The chrono-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A time of day, to the nanosecond, with leap seconds as the crate keeps them.
+
+use crate::delta::TimeDelta;
+
+ghost { from RattleIntegers.Integer use floor_div, modulo };
+
+/// A time of day: the seconds since midnight and the nanoseconds after them. A leap second is a second with 10^9
+/// nanoseconds or more, as in the crate; the constructors make it only in the second 59 of a minute. A contract sees both numbers, and `specs.IsTime` holds for
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NaiveTime {
+    pub(crate) secs: u32,
+    pub(crate) frac: u32,
+
+    ghost is_known: { specs.IsTime secs frac },
+}
+
+impl NaiveTime {
+    /// Midnight
+    pub const MIN: NaiveTime = NaiveTime { secs: 0, frac: 0 };
+
+    /// The time, if the hour is below 24, the minute and second below 60, and the nanosecond below 10^9, or below
+    /// 2·10^9 in the second 59 for a leap second.
+    #[inline]
+    pub fn from_hms_nano_opt(hour: u32, min: u32, sec: u32, nano: u32) -> Option<NaiveTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.hms_ok hour min sec nano ≡ true) × (t.secs ≡ hour * 3600 + min * 60 + sec) × (t.frac ≡ nano)
+              | None ↦ specs.hms_ok hour min sec nano ≡ false
+            ]
+        }
+    {
+        if hour >= 24 || min >= 60 || sec >= 60 || nano >= 2_000_000_000 || (nano >= 1_000_000_000 && sec != 59) {
+            return None;
+        }
+        Some(NaiveTime { secs: hour * 3_600 + min * 60 + sec, frac: nano })
+    }
+
+    /// The time with no fraction of a second.
+    #[inline]
+    pub fn from_hms_opt(hour: u32, min: u32, sec: u32) -> Option<NaiveTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.hms_ok hour min sec 0 ≡ true) × (t.secs ≡ hour * 3600 + min * 60 + sec) × (t.frac ≡ 0)
+              | None ↦ specs.hms_ok hour min sec 0 ≡ false
+            ]
+        }
+    {
+        NaiveTime::from_hms_nano_opt(hour, min, sec, 0)
+    }
+
+    /// The time with milliseconds.
+    #[inline]
+    pub fn from_hms_milli_opt(hour: u32, min: u32, sec: u32, milli: u32) -> Option<NaiveTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.hms_ok hour min sec (milli * 1000000) ≡ true) × (t.secs ≡ hour * 3600 + min * 60 + sec)
+                  × (t.frac ≡ milli * 1000000)
+              | None ↦ specs.hms_ok hour min sec (milli * 1000000) ≡ false
+            ]
+        }
+    {
+        if milli >= 2_000 {
+            return None;
+        }
+        NaiveTime::from_hms_nano_opt(hour, min, sec, milli * 1_000_000)
+    }
+
+    /// The time with microseconds.
+    #[inline]
+    pub fn from_hms_micro_opt(hour: u32, min: u32, sec: u32, micro: u32) -> Option<NaiveTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.hms_ok hour min sec (micro * 1000) ≡ true) × (t.secs ≡ hour * 3600 + min * 60 + sec)
+                  × (t.frac ≡ micro * 1000)
+              | None ↦ specs.hms_ok hour min sec (micro * 1000) ≡ false
+            ]
+        }
+    {
+        if micro >= 2_000_000 {
+            return None;
+        }
+        NaiveTime::from_hms_nano_opt(hour, min, sec, micro * 1_000)
+    }
+
+    /// The time so many seconds and nanoseconds after midnight.
+    #[inline]
+    pub fn from_num_seconds_from_midnight_opt(secs: u32, nano: u32) -> Option<NaiveTime>
+        ensures {
+            elim result [
+              | Some t ↦ (specs.secs_ok secs nano ≡ true) × (t.secs ≡ secs) × (t.frac ≡ nano)
+              | None ↦ specs.secs_ok secs nano ≡ false
+            ]
+        }
+    {
+        if secs >= 86_400 || nano >= 2_000_000_000 || (nano >= 1_000_000_000 && secs % 60 != 59) {
+            return None;
+        }
+        Some(NaiveTime { secs, frac: nano })
+    }
+
+    /// The hour, from 0 to 23.
+    #[inline]
+    pub fn hour(self) -> u32
+        ensures { (result ≡ self.secs / 3600) × (result < 24) }
+    {
+        self.secs / 3_600
+    }
+
+    /// The minute, from 0 to 59.
+    #[inline]
+    pub fn minute(self) -> u32
+        ensures { (result ≡ self.secs / 60 % 60) × (result < 60) }
+    {
+        self.secs / 60 % 60
+    }
+
+    /// The second, from 0 to 59. In a leap second it is 59.
+    #[inline]
+    pub fn second(self) -> u32
+        ensures { (result ≡ self.secs % 60) × (result < 60) }
+    {
+        self.secs % 60
+    }
+
+    /// The nanosecond, from 0, and up to 1,999,999,999 in a leap second.
+    #[inline]
+    pub fn nanosecond(self) -> u32
+        ensures { (result ≡ self.frac) × (result < 2000000000) }
+    {
+        self.frac
+    }
+
+    /// The seconds since midnight.
+    #[inline]
+    pub fn num_seconds_from_midnight(self) -> u32
+        ensures { (result ≡ self.secs) × (result < 86400) }
+    {
+        self.secs
+    }
+
+    /// The time after a move by the span, and the seconds of the whole days that it passed. Out of a leap second, a
+    /// move forward counts from the second 59, and a move back from the next second, as in the crate.
+    #[inline]
+    pub fn overflowing_add_signed(self, rhs: TimeDelta) -> (NaiveTime, i64)
+        ensures {
+            cond (specs.stays self.frac rhs)
+              ((result.0.secs ≡ self.secs) × (pos result.0.frac ≡ pos self.frac +ℤ specs.sub_nanos rhs) × (result.1 ≡ pos 0))
+              ((result.0.secs ≡ specs.moved (specs.start self.secs self.frac rhs +ℤ rhs))
+                × (result.0.frac ≡ modulo (specs.start self.secs self.frac rhs +ℤ rhs) 1000000000)
+                × (result.1 ≡ specs.moved_days (specs.start self.secs self.frac rhs +ℤ rhs)))
+        }
+    {
+        let (whole, part) = rhs.parts();
+        let add_secs = if whole < 0 && part > 0 { whole + 1 } else { whole };
+        let add_frac = if whole < 0 && part > 0 { part as i64 - 1_000_000_000 } else { part as i64 };
+        let mut secs = self.secs as i64;
+        let mut frac = self.frac as i64;
+        if frac >= 1_000_000_000 {
+            if add_secs > 0 || (add_frac > 0 && frac >= 2_000_000_000 - add_frac) {
+                frac -= 1_000_000_000;
+            } else if add_secs < 0 {
+                frac -= 1_000_000_000;
+                secs += 1;
+            } else {
+                return (NaiveTime { secs: self.secs, frac: (frac + add_frac) as u32 }, 0);
+            }
+        }
+        let mut seconds = secs + whole;
+        let mut frac = frac + part as i64;
+        if frac >= 1_000_000_000 {
+            frac -= 1_000_000_000;
+            seconds += 1;
+        }
+        let in_day = seconds.rem_euclid(86_400);
+        (NaiveTime { secs: in_day as u32, frac: frac as u32 }, seconds - in_day)
+    }
+}

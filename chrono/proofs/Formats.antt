@@ -1,0 +1,237 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Why `format` writes `specs.formatted`: the text of a format is its first byte's or item's text, then the text of
+-- the rest, whatever fuel `render` has, as long as it is the length.
+from RattleGenerated.Prelude use ThisTarget
+mod Formats ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.chrono.crate.needs use
+    format-byte_at-returns-goal, format-write-loop-j-preserved-goal, format-write-returns-else-put_item-goal,
+    format-write-returns-goal, format-write-split_at-rest-allowed-goal
+from Rattle.chrono.specs use Puts, after_item, formatted, item, prepend, render
+from Rattle.chrono.types use format-Day as Day, format-Zone as Zone, time-NaiveTime as NaiveTime
+from Rattle.core.specs.Lemmas.Text.Str use after_ascii, test_in
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.core.specs.Text.Str use IsBoundary, is_utf8
+from RattleGenerated.Prelude use None, Option, Some, false, inl, inr, true, ◌⊎◌
+from native.Bool use eqb
+from native.List use
+    drop, drop-length, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-drop, take,
+    take-length
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Fuel
+
+after_ext : (o : Option (List ℕ × ℕ)) (f g : ℕ → Option (List ℕ)) → ((k : ℕ) → f k ≡ g k) → after_item o f ≡ after_item o g
+after_ext None _ _ _ = refl
+after_ext (Some r) f g e = ap (prepend r.0) (e r.1)
+
+render_fuel : (n m : ℕ) (l : List ℕ) (d : Option Day) (t : Option NaiveTime) (z : Option Zone)
+    → length l ≤ n → length l ≤ m → render n l d t z ≡ render m l d t z
+render_fuel zero zero _ _ _ _ _ _ = refl
+render_fuel zero (suc _) [] _ _ _ _ _ = refl
+render_fuel zero (suc _) (x ∷ s) _ _ _ h _ = absurd (omega h)
+render_fuel (suc _) zero [] _ _ _ _ _ = refl
+render_fuel (suc _) zero (x ∷ s) _ _ _ _ h = absurd (omega h)
+render_fuel (suc _) (suc _) [] _ _ _ _ _ = refl
+render_fuel (suc n) (suc m) (x ∷ s) d t z h1 h2 =
+    let e1 : after_item (item (get_or s 0 256) (get_or s 1 256) (get_or s 2 256) (get_or s 3 256) d t z) (λ k. render n (drop k s) d t z)
+          ≡ after_item (item (get_or s 0 256) (get_or s 1 256) (get_or s 2 256) (get_or s 3 256) d t z) (λ k. render m (drop k s) d t z)
+        = after_ext _ _ _ (λ k. render_fuel n m (drop k s) d t z (omega (h1, length-drop k s)) (omega (h2, length-drop k s))) in
+    let e2 : render n s d t z ≡ render m s d t z = render_fuel n m s d t z (omega h1) (omega h2) in
+    rw (e1, e2) refl
+
+pub formatted_plain : (x : ℕ) (s : List ℕ) (d : Option Day) (t : Option NaiveTime) (z : Option Zone)
+    → eqb x 37 ≡ false → formatted (x ∷ s) d t z ≡ prepend [ x ] (formatted s d t z)
+formatted_plain x s d t z h = rw h refl
+
+pub formatted_item : (s : List ℕ) (d : Option Day) (t : Option NaiveTime) (z : Option Zone)
+    → formatted (37 ∷ s) d t z
+      ≡ after_item (item (get_or s 0 256) (get_or s 1 256) (get_or s 2 256) (get_or s 3 256) d t z) (λ k. formatted (drop k s) d t z)
+formatted_item s d t z =
+    after_ext _ _ _ (λ k. render_fuel (length s) (length (drop k s)) (drop k s) d t z (omega (length-drop k s)) (omega))
+
+prepend_prepend : (a b : List ℕ) (o : Option (List ℕ)) → prepend a (prepend b o) ≡ prepend (a ++ b) o
+prepend_prepend _ _ None = refl
+prepend_prepend a b (Some rest) = ap Some (sym (append_assoc a b rest))
+
+-- ---- Steps of the loop
+
+drop_after : (k x : ℕ) (s : List ℕ) → drop (k + 1) (x ∷ s) ≡ drop k s
+drop_after k x s = let e : k + 1 ≡ suc k = omega in ap (λ n. drop n (x ∷ s)) e
+
+step_plain : (O R : List ℕ) (j x : ℕ) (d : Option Day) (t : Option NaiveTime) (z : Option Zone)
+    → get_elem? R j ≡ Some x → ¬ (x ≡ 37)
+    → prepend (O ++ take j R) (formatted (drop j R) d t z) ≡ prepend (O ++ take (j + 1) R) (formatted (drop (j + 1) R) d t z)
+step_plain O R j x d t z found other =
+    let not37 : eqb x 37 ≡ false = grind only (other) in
+    rw (drop_next R j found, formatted_plain x (drop (j + 1) R) d t z not37, prepend_prepend (O ++ take j R) [ x ] _,
+        take_next R j found, append_assoc O (take j R) [ x ]) refl
+
+step_item : (P S : List ℕ) (r : List ℕ × ℕ) (d : Option Day) (t : Option NaiveTime) (z : Option Zone)
+    → item (get_or S 0 256) (get_or S 1 256) (get_or S 2 256) (get_or S 3 256) d t z ≡ Some r
+    → prepend P (formatted (37 ∷ S) d t z) ≡ prepend (P ++ r.0) (formatted (drop (r.1 + 1) (37 ∷ S)) d t z)
+step_item P S r d t z found =
+    rw (formatted_item S d t z, found, drop_after r.1 37 S, prepend_prepend P r.0 _) refl
+
+puts_none : (o : Option (List ℕ × ℕ)) (old new : List ℕ) → Puts o None old new → o ≡ None
+puts_none None _ _ _ = refl
+puts_none (Some r) _ _ h = absurd (grind_qf only (h.0))
+
+puts_some : (o : Option (List ℕ × ℕ)) (k : ℕ) (old new : List ℕ) → Puts o (Some k) old new
+    → (r : List ℕ × ℕ) × (o ≡ Some r) × (r.1 ≡ k) × (new ≡ old ++ r.0)
+puts_some None _ _ _ h = absurd (grind_qf only (h))
+puts_some (Some r) k _ _ h = (r, refl, grind_qf only (h.0), h.1)
+
+-- A byte below 128 ends a character.
+ascii_boundary : (T : List ℕ) (i : ℕ) → is_utf8 T ≡ true → get_or T i 256 < 128 → IsBoundary T (i + 1)
+ascii_boundary T i h small =
+    let cases : (i < length T) ⊎ (length T ≤ i) = omega in
+    let inside : i < length T = elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦ absurd (omega (small, get_or-eq_default T 256 {n = i} ge))
+    ] in
+    let e : suc i ≡ i + 1 = omega in
+    subst (IsBoundary T) e (after_ascii T i (get_or T i 256) h (get_elem?-eq-get_or T 256 inside) small)
+
+-- The loop's facts at a `%`: the text from there is the item's, then the text after it.
+at_item : (P R T : List ℕ) (j a b c e : ℕ) (d : Option Day) (t : Option NaiveTime) (z : Option Zone)
+    → get_elem? R j ≡ Some 37 → T ≡ drop j R
+    → a ≡ get_or T 1 256 → b ≡ get_or T 2 256 → c ≡ get_or T 3 256 → e ≡ get_or T 4 256
+    → prepend P (formatted (drop j R) d t z)
+      ≡ prepend P (after_item (item a b c e d t z) (λ k. formatted (drop (k + 1) T) d t z))
+at_item P R T j a b c e d t z found hT ha hb hc he =
+    let split : drop j R ≡ 37 ∷ drop (j + 1) R = drop_next R j found in
+    let S = drop (j + 1) R in
+    let tS : T ≡ 37 ∷ S = hT ∙ split in
+    let ia : a ≡ get_or S 0 256 = ha ∙ ap (λ L. get_or L 1 256) tS in
+    let ib : b ≡ get_or S 1 256 = hb ∙ ap (λ L. get_or L 2 256) tS in
+    let ic : c ≡ get_or S 2 256 = hc ∙ ap (λ L. get_or L 3 256) tS in
+    let ie : e ≡ get_or S 3 256 = he ∙ ap (λ L. get_or L 4 256) tS in
+    let tail : (k : ℕ) → formatted (drop k S) d t z ≡ formatted (drop (k + 1) T) d t z =
+      λ k. ap (λ L. formatted L d t z) (sym (drop_after k 37 S) ∙ ap (λ L. drop (k + 1) L) (sym tS)) in
+    ap (prepend P)
+      (ap (λ L. formatted L d t z) split ∙ formatted_item S d t z
+       ∙ rw (ia, ib, ic, ie) (after_ext _ _ _ tail))
+
+boundary_after : (T : List ℕ) (k a b c e : ℕ) → is_utf8 T ≡ true
+    → a ≡ get_or T 1 256 → b ≡ get_or T 2 256 → c ≡ get_or T 3 256 → e ≡ get_or T 4 256
+    → ((k ≡ 1) × (a < 128)) ⊎ ((k ≡ 2) × (b < 128)) ⊎ ((k ≡ 3) × (c < 128)) ⊎ ((k ≡ 4) × (e < 128))
+    → IsBoundary T (k + 1)
+boundary_after T k a b c e u ha hb hc he cases = elim cases [
+  | inl h ↦ subst (λ n. IsBoundary T (n + 1)) (sym h.0) (ascii_boundary T 1 u (subst (λ x. x < 128) ha h.1))
+  | inr more ↦ elim more [
+      | inl h ↦ subst (λ n. IsBoundary T (n + 1)) (sym h.0) (ascii_boundary T 2 u (subst (λ x. x < 128) hb h.1))
+      | inr more2 ↦ elim more2 [
+          | inl h ↦ subst (λ n. IsBoundary T (n + 1)) (sym h.0) (ascii_boundary T 3 u (subst (λ x. x < 128) hc h.1))
+          | inr h ↦ subst (λ n. IsBoundary T (n + 1)) (sym h.0) (ascii_boundary T 4 u (subst (λ x. x < 128) he h.1))
+        ]
+    ]
+]
+
+-- ---- Answers
+
+pub format-byte_at-returns {𝓁} : format-byte_at-returns-goal {𝓁}
+format-byte_at-returns known = elim known.if-i-len.branch [
+  | inl way ↦ grind (way.value-is, way.element-bytes.is, get_elem?-eq-get_or known.args.bytes.now 256 {n = known.args.i} (omega (way.if-i-len.is, known.len.ensures.value)))
+  | inr way ↦ grind (way.value-is, get_or-eq_default known.args.bytes.now 256 {n = known.args.i} (omega (way.if-i-len.is, known.len.ensures.value)))
+]
+
+pub format-write-returns {𝓁} : format-write-returns-goal {𝓁}
+format-write-returns known =
+    let R = known.loop-j.rest.now in
+    let O = known.loop-j.out in
+    let inv = known.loop-j.invariant in
+    let jeq : known.loop-j.j ≡ length R = omega (inv.1, known.loop-j-test.is, known.len.ensures.value) in
+    let e1 = rw (jeq, take-length R, drop-length R) at inv.0 in
+    sym (e1 ∙ ap Some (append-nil (O ++ R) ∙ sym known.push_str-2.ensures.value))
+
+pub format-write-returns-else-put_item {𝓁} : format-write-returns-else-put_item-goal {𝓁}
+format-write-returns-else-put_item known =
+    let R = known.loop-j.rest.now in
+    let j = known.loop-j.j in
+    let inv = known.loop-j.invariant in
+    let found : get_elem? R j ≡ Some 37 =
+      subst (λ L. get_elem? L j ≡ Some 37) known.as_bytes-bytes.ensures.same
+        (known.element-bytes.is ∙ ap Some known.if-bytes-eq37.is) in
+    let T = known.split_at-lit.result.1.now in
+    let tT : known.as_bytes-t.result.now ≡ T = known.as_bytes-t.ensures.same in
+    let at = at_item (known.loop-j.out ++ take j R) R T j known.byte_at-a.result known.byte_at-b.result
+      known.byte_at-c.result known.byte_at-d.result known.args.date known.args.time known.args.zone found
+      known.split_at-lit.ensures.rest
+      (known.byte_at-a.ensures.value ∙ ap (λ L. get_or L 1 256) tT)
+      (known.byte_at-b.ensures.value ∙ ap (λ L. get_or L 2 256) tT)
+      (known.byte_at-c.ensures.value ∙ ap (λ L. get_or L 3 256) tT)
+      (known.byte_at-d.ensures.value ∙ ap (λ L. get_or L 4 256) tT) in
+    let I = item known.byte_at-a.result known.byte_at-b.result known.byte_at-c.result known.byte_at-d.result
+      known.args.date known.args.time known.args.zone in
+    let puts : Puts I None known.borrow-push_str.new known.borrow-put_item.new =
+      subst (λ r. Puts I r known.borrow-push_str.new known.borrow-put_item.new) known.in-None.is
+        known.put_item-k.ensures.value in
+    let none : I ≡ None = puts_none I known.borrow-push_str.new known.borrow-put_item.new puts in
+    let ends : prepend (known.loop-j.out ++ take j R)
+          (after_item I (λ k. formatted (drop (k + 1) T) known.args.date known.args.time known.args.zone)) ≡ None =
+      rw none refl in
+    sym (inv.0 ∙ at ∙ ends)
+
+pub format-write-split_at-rest-allowed {𝓁} : format-write-split_at-rest-allowed-goal {𝓁}
+format-write-split_at-rest-allowed known not_boundary =
+    let T = known.split_at-lit.result.1.now in
+    let tT : known.as_bytes-t.result.now ≡ T = known.as_bytes-t.ensures.same in
+    absurd (not_boundary
+      (boundary_after T known.in-Some.field-0 known.byte_at-a.result known.byte_at-b.result known.byte_at-c.result
+        known.byte_at-d.result (test_in known.as_bytes-t.ensures.is_utf8)
+        (known.byte_at-a.ensures.value ∙ ap (λ L. get_or L 1 256) tT)
+        (known.byte_at-b.ensures.value ∙ ap (λ L. get_or L 2 256) tT)
+        (known.byte_at-c.ensures.value ∙ ap (λ L. get_or L 3 256) tT)
+        (known.byte_at-d.ensures.value ∙ ap (λ L. get_or L 4 256) tT)
+        (known.put_item-k.ensures.ascii known.in-Some.field-0 known.in-Some.is)))
+
+pub format-write-loop-j-preserved {𝓁} : format-write-loop-j-preserved-goal {𝓁}
+format-write-loop-j-preserved known =
+    let R = known.loop-j.rest.now in
+    let j = known.loop-j.j in
+    let O = known.loop-j.out in
+    let inv = known.loop-j.invariant in
+    let d = known.args.date in
+    let t = known.args.time in
+    let z = known.args.zone in
+    let at_j : get_elem? R j ≡ Some known.element-bytes.value =
+      subst (λ L. get_elem? L j ≡ Some known.element-bytes.value) known.as_bytes-bytes.ensures.same known.element-bytes.is in
+    elim known.if-bytes-eq37.branch [
+      | inl way ↦
+          let found : get_elem? R j ≡ Some 37 = at_j ∙ ap Some way.if-bytes-eq37.is in
+          let T = way.split_at-lit.result.1.now in
+          let tT : way.as_bytes-t.result.now ≡ T = way.as_bytes-t.ensures.same in
+          let at = at_item (O ++ take j R) R T j way.byte_at-a.result way.byte_at-b.result
+            way.byte_at-c.result way.byte_at-d.result d t z found
+            way.split_at-lit.ensures.rest
+            (way.byte_at-a.ensures.value ∙ ap (λ L. get_or L 1 256) tT)
+            (way.byte_at-b.ensures.value ∙ ap (λ L. get_or L 2 256) tT)
+            (way.byte_at-c.ensures.value ∙ ap (λ L. get_or L 3 256) tT)
+            (way.byte_at-d.ensures.value ∙ ap (λ L. get_or L 4 256) tT) in
+          let I = item way.byte_at-a.result way.byte_at-b.result way.byte_at-c.result way.byte_at-d.result d t z in
+          let puts : Puts I (Some way.in-Some.field-0) way.borrow-push_str.new way.borrow-put_item.new =
+            subst (λ r. Puts I r way.borrow-push_str.new way.borrow-put_item.new) way.in-Some.is
+              way.put_item-k.ensures.value in
+          let got = puts_some I way.in-Some.field-0 way.borrow-push_str.new way.borrow-put_item.new puts in
+          let r = got.0 in
+          let next : prepend (O ++ take j R) (after_item I (λ k. formatted (drop (k + 1) T) d t z))
+                ≡ prepend ((O ++ take j R) ++ r.0) (formatted (drop (r.1 + 1) T) d t z) =
+            rw got.1 (prepend_prepend (O ++ take j R) r.0 (formatted (drop (r.1 + 1) T) d t z)) in
+          let text : formatted known.args.fmt.now d t z ≡ prepend ((O ++ take j R) ++ r.0) (formatted (drop (r.1 + 1) T) d t z) =
+            inv.0 ∙ at ∙ next in
+          let old : way.borrow-push_str.new ≡ O ++ take j R =
+            way.push_str.ensures.value ∙ ap (λ L. O ++ L) way.split_at-lit.ensures.front in
+          let new_out : way.borrow-put_item.new ≡ (O ++ take j R) ++ r.0 = rw old at got.3 in
+          let new_rest : way.split_at-rest.result.1.now ≡ drop (r.1 + 1) T =
+            way.split_at-rest.ensures.rest ∙ ap (λ k. drop (k + 1) T) (sym got.2) in
+          (rw (way.out-is, way.rest-is, way.j-is, new_out, new_rest, append-nil ((O ++ take j R) ++ r.0)) text, omega)
+      | inr way ↦
+          (rw (way.out-is, way.rest-is, way.j-is, way.j.is)
+             (inv.0 ∙ step_plain O R j known.element-bytes.value d t z at_j way.if-bytes-eq37.is),
+           rw (way.rest-is, way.j-is, way.j.is) (omega (known.loop-j-test.is, known.len.ensures.value)))
+    ]

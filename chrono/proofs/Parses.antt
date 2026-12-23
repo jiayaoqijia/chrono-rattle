@@ -1,0 +1,710 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Reading back what the writer wrote: the parser's steps on the digits of a number.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Parses ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.chrono.crate.needs use
+    parse-impl-NaiveDate-parse_from_str-returns-clause-round_trip-goal,
+    parse-impl-NaiveDate-parse_from_str-returns-in_err-p-clause-round_trip-goal,
+    parse-impl-NaiveDateTime-parse_from_str-returns-clause-round_trip-goal,
+    parse-impl-NaiveDateTime-parse_from_str-returns-in_err-p-clause-round_trip-goal,
+    parse-at-returns-clause-inside-goal, parse-parse_ymd_hms-returns-goal, parse-parse_ymd_hms-returns-in_err-i-2-goal,
+    parse-parse_ymd_hms-returns-in_err-i-goal, parse-parse_ymd_hms-returns-then-i-len-goal, parse-numeric-returns-then-c-eq89-clause-year-goal, parse-skip_space-returns-clause-space-goal,
+    parse-signed_year-returns-in_err-end-2-clause-year-goal, parse-signed_year-returns-in_err-end-clause-year-goal,
+    parse-signed_year-returns-then-a-eq43-clause-year-goal, parse-signed_year-returns-then-a-eq45-clause-year-goal,
+    parse-signed_year-returns-then-v-gt2147483647-clause-year-goal,
+    parse-signed_year-returns-then-v-gt2147483648-clause-year-goal,
+    parse-number-loop-k-preserved-goal, parse-number-returns-clause-digits-goal,
+    parse-number-returns-else-c-ge48-clause-digits-goal, parse-number-returns-then-k-min-clause-digits-goal,
+    parse-number-returns-then-n-d-clause-digits-goal
+from Rattle.chrono.specs use
+    Digits, NoDigit, Starts, decimal, digits2, fill, fixed, value_from, width_of, year_text, ymd_hms_text, ymd_text
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.chrono.crate.proofs.Unique use date_bounds, time_parts, writes_ymd, writes_ymd_hms, ymd_of_parts
+from Rattle.chrono.specs use DateFields, hour_of, minute_of, second_of, ymd_fields, ymd_hms_fields
+from RattleGenerated.Prelude use Err, None, Ok, Some
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right,
+    get_or-eq_default, length, length-append, take, take-append-drop, take-length
+from native.Bool use leb
+from native.Nat use div-add-mod, mod-eq_of_lt, mod-lt, one-le-pow, pow-le-pow_right, pow-suc
+from std.Bool use Bool, false, true
+from RattleIntegers.Integer use magnitude, neg_ℤ, negsuc, pos, ℤ
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.chrono.specs.Calendar use IsYear
+from std.Logic use ◌≢◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The value of digits
+
+pub value_snoc : (acc : ℕ) (xs : List ℕ) (b : ℕ) → value_from acc (xs ++ [ b ]) ≡ value_from acc xs * 10 + (b - 48)
+value_snoc acc [] b = refl
+value_snoc acc (x ∷ xs) b = value_snoc (acc * 10 + (x - 48)) xs b
+
+pub value_ge : (acc : ℕ) (xs : List ℕ) → acc ≤ value_from acc xs
+value_ge acc [] = omega
+value_ge acc (x ∷ xs) =
+    let h : acc * 10 + (x - 48) ≤ value_from (acc * 10 + (x - 48)) xs = value_ge (acc * 10 + (x - 48)) xs in
+    let e : value_from acc (x ∷ xs) ≡ value_from (acc * 10 + (x - 48)) xs = refl in
+    omega (h, e)
+
+pub value_append : (acc : ℕ) (xs ys : List ℕ) → value_from acc (xs ++ ys) ≡ value_from (value_from acc xs) ys
+value_append acc [] ys = refl
+value_append acc (x ∷ xs) ys = value_append (acc * 10 + (x - 48)) xs ys
+
+pub value_prefix : (ds : List ℕ) (k : ℕ) → value_from 0 (take k ds) ≤ value_from 0 ds
+value_prefix ds k =
+    let whole : value_from 0 (take k ds ++ drop k ds) ≡ value_from (value_from 0 (take k ds)) (drop k ds) =
+          value_append 0 (take k ds) (drop k ds) in
+    let e : value_from 0 ds ≡ value_from (value_from 0 (take k ds)) (drop k ds) =
+          ap (value_from 0) (sym (take-append-drop k ds)) ∙ whole in
+    let ge : value_from 0 (take k ds) ≤ value_from (value_from 0 (take k ds)) (drop k ds) =
+          value_ge (value_from 0 (take k ds)) (drop k ds) in
+    omega (e, ge)
+
+-- ---- Bytes of the text
+
+pub got : (xs : List ℕ) (n v : ℕ) → get_elem? xs n ≡ Some v → (n < length xs) × (get_or xs n 256 ≡ v)
+got xs n v h =
+    let cases : (n < length xs) ⊎ (length xs ≤ n) = omega in
+    elim cases [
+      | inl lt ↦ (lt, cc (h, get_elem?-eq-get_or xs 256 {n = n} lt))
+      | inr ge ↦ absurd (cc (h, get_elem?-eq-none xs {n = n} ge))
+    ]
+
+-- A byte that the text has is inside it.
+pub inside : (xs : List ℕ) (i : ℕ) → get_or xs i 256 < 256 → i < length xs
+inside xs i small =
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦ absurd (omega (small, get_or-eq_default xs 256 {n = i} ge))
+    ]
+
+-- A digit read where the digits are, before their end
+pub before_end : (s ds : List ℕ) (i k max v : ℕ) → k ≤ length ds → k < max
+    → (length ds ≡ max) ⊎ NoDigit s (i + length ds) → get_elem? s (i + k) ≡ Some v → 48 ≤ v → v ≤ 57
+    → k < length ds
+before_end s ds i k max v le lt stop e lo hi =
+    let g : get_or s (i + k) 256 ≡ v = (got s (i + k) v e).1 in
+    let cases : (k < length ds) ⊎ (k ≡ length ds) = omega in
+    elim cases [
+      | inl here ↦ here
+      | inr same ↦
+          let g2 : get_or s (i + length ds) 256 ≡ v = subst (λ j. get_or s (i + j) 256 ≡ v) same g in
+          elim stop [
+            | inl m ↦ absurd (omega (m, same, lt))
+            | inr nd ↦ elim nd [
+                | inl a ↦ absurd (omega (a, g2, lo))
+                | inr b ↦ absurd (omega (b, g2, hi))
+              ]
+          ]
+    ]
+
+-- A byte that is no digit is where the digits end.
+pub at_end : (s ds : List ℕ) (i k v : ℕ) → Starts s i ds → Digits ds → k ≤ length ds
+    → get_elem? s (i + k) ≡ Some v → (v < 48) ⊎ (57 < v) → k ≡ length ds
+at_end s ds i k v st dg le e nd =
+    let g : get_or s (i + k) 256 ≡ v = (got s (i + k) v e).1 in
+    let cases : (k < length ds) ⊎ (length ds ≤ k) = omega in
+    elim cases [
+      | inl lt ↦
+          let dd = dg k lt in
+          let eq : get_or ds k 0 ≡ v = sym (st.1 k lt) ∙ g in
+          elim nd [
+            | inl a ↦ absurd (omega (dd.0, eq, a))
+            | inr b ↦ absurd (omega (dd.1, eq, b))
+          ]
+      | inr ge ↦ omega (ge, le)
+    ]
+
+-- The number read so far is that of all the digits once they are all read.
+pub value_whole : (ds : List ℕ) (k n : ℕ) → n ≡ value_from 0 (take k ds) → k ≡ length ds → n ≡ value_from 0 ds
+value_whole ds k n e kd = e ∙ ap (λ j. value_from 0 (take j ds)) kd ∙ ap (value_from 0) (take-length ds)
+
+-- ---- `number`
+
+pub parse-number-loop-k-preserved {𝓁} : parse-number-loop-k-preserved-goal {𝓁}
+parse-number-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let k = known.loop-k.k in
+    let v = known.element-s.value in
+    ( inv.0
+    , omega (known.if-k-len.is, known.len-then-k-max.ensures.value, known.k.is)
+    , omega (known.n.is, known.if-n-d.is, known.d.is)
+    , inv.3
+    , λ ds st dg lo hi val stop.
+        let r = inv.4 ds st dg lo hi val stop in
+        let lt : k < length ds =
+              before_end s ds i k known.args.max v r.0 known.if-k-max.is stop known.element-s.is known.if-c-ge48.is
+                known.if-c-le57.is in
+        let g : get_or s (i + k) 256 ≡ v = (got s (i + k) v known.element-s.is).1 in
+        let dig : get_or ds k 0 ≡ v = sym (st.1 k lt) ∙ g in
+        let tn : take (k + 1) ds ≡ take k ds ++ [ get_or ds k 0 ] =
+              take_next ds k (get_elem?-eq-get_or ds 0 {n = k} lt) in
+        let vs = value_snoc 0 (take k ds) (get_or ds k 0) in
+        (omega (known.k.is, lt), rw (known.k.is, tn, vs, ← r.1, dig) (omega (known.n.is, known.d.is)))
+    )
+
+pub parse-number-returns-then-n-d-clause-digits {𝓁} : parse-number-returns-then-n-d-clause-digits-goal {𝓁}
+parse-number-returns-then-n-d-clause-digits known ds st dg lo hi val stop =
+    let inv = known.loop-k.invariant in
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let k = known.loop-k.k in
+    let v = known.element-s.value in
+    let r = inv.4 ds st dg lo hi val stop in
+    let lt : k < length ds =
+          before_end s ds i k known.args.max v r.0 known.if-k-max.is stop known.element-s.is known.if-c-ge48.is
+            known.if-c-le57.is in
+    let g : get_or s (i + k) 256 ≡ v = (got s (i + k) v known.element-s.is).1 in
+    let dig : get_or ds k 0 ≡ v = sym (st.1 k lt) ∙ g in
+    let tn : take (k + 1) ds ≡ take k ds ++ [ get_or ds k 0 ] = take_next ds k (get_elem?-eq-get_or ds 0 {n = k} lt) in
+    let vs = value_snoc 0 (take k ds) (get_or ds k 0) in
+    let e : value_from 0 (take (k + 1) ds) ≡ known.loop-k.n * 10 + (v - 48) = rw (tn, vs, ← r.1, dig) refl in
+    let bound = value_prefix ds (k + 1) in
+    absurd (omega (bound, e, val, known.if-n-d.is, known.d.is))
+
+pub parse-number-returns-then-k-min-clause-digits {𝓁} : parse-number-returns-then-k-min-clause-digits-goal {𝓁}
+parse-number-returns-then-k-min-clause-digits known ds st dg lo hi val stop =
+    let r = known.loop-k.invariant.4 ds st dg lo hi val stop in
+    let nd : (known.element-s.value < 48) ⊎ (57 < known.element-s.value) = elim known.not-then-c-ge48.branch [
+      | inl w ↦ inl w.if-c-ge48.is
+      | inr w ↦ inr w.if-c-le57.is
+    ] in
+    let kd = at_end known.args.s.now ds known.args.i known.loop-k.k known.element-s.value st dg r.0 known.element-s.is nd in
+    absurd (omega (kd, lo, known.if-k-min.is))
+
+pub parse-number-returns-else-c-ge48-clause-digits {𝓁} : parse-number-returns-else-c-ge48-clause-digits-goal {𝓁}
+parse-number-returns-else-c-ge48-clause-digits known ds st dg lo hi val stop =
+    let r = known.loop-k.invariant.4 ds st dg lo hi val stop in
+    let nd : (known.element-s.value < 48) ⊎ (57 < known.element-s.value) = elim known.not-then-c-ge48.branch [
+      | inl w ↦ inl w.if-c-ge48.is
+      | inr w ↦ inr w.if-c-le57.is
+    ] in
+    let kd = at_end known.args.s.now ds known.args.i known.loop-k.k known.element-s.value st dg r.0 known.element-s.is nd in
+    let nv = value_whole ds known.loop-k.k known.loop-k.n r.1 kd in
+    rw (kd, nv) refl
+
+pub parse-number-returns-clause-digits {𝓁} : parse-number-returns-clause-digits-goal {𝓁}
+parse-number-returns-clause-digits known ds st dg lo hi val stop =
+    let r = known.loop-k.invariant.4 ds st dg lo hi val stop in
+    let kd : known.loop-k.k ≡ length ds = elim known.not-then-k-max.branch [
+      | inl w ↦ omega (w.if-k-max.is, r.0, hi)
+      | inr w ↦ omega (w.if-k-len.is, w.len-then-k-max.ensures.value, r.0, st.0)
+    ] in
+    let nv = value_whole ds known.loop-k.k known.loop-k.n r.1 kd in
+    rw (kd, nv) refl
+
+-- ---- Bytes and white space
+
+pub parse-at-returns-clause-inside {𝓁} : parse-at-returns-clause-inside-goal {𝓁}
+parse-at-returns-clause-inside known small =
+    inside known.args.s.now known.args.i (omega (small, known.byte_at.ensures.value))
+
+pub parse-skip_space-returns-clause-space {𝓁} : parse-skip_space-returns-clause-space-goal {𝓁}
+parse-skip_space-returns-clause-space known sp vis lo = elim (known.loop-i.invariant.1 sp vis lo) [
+  | inl same ↦
+      absurd (omega (inside known.args.s.now known.args.i (omega sp), same, known.loop-i-test.is, known.len.ensures.value))
+  | inr next ↦ next
+]
+
+-- ---- The digits that the writer writes
+
+pub length_fixed : (w n : ℕ) → length (fixed w n) ≡ w
+length_fixed zero n = refl
+length_fixed (suc w) n = ap suc (length_fixed w n)
+
+pub length_fill : (z b : ℕ) → length (fill z b) ≡ z
+length_fill zero b = refl
+length_fill (suc z) b = ap suc (length_fill z b)
+
+pub digits_cons : (x : ℕ) (xs : List ℕ) → 48 ≤ x → x ≤ 57 → Digits xs → Digits (x ∷ xs)
+digits_cons x xs lo hi d zero lt = (lo, hi)
+digits_cons x xs lo hi d (suc k) lt = d k (omega lt)
+
+pub digits_fixed : (w n : ℕ) → Digits (fixed w n)
+digits_fixed zero n = λ k lt. absurd (omega lt)
+digits_fixed (suc w) n =
+    let lt10 : n / 10 ^ w % 10 < 10 = mod-lt (n / 10 ^ w) {m = 10} omega in
+    digits_cons (48 + n / 10 ^ w % 10) (fixed w n) omega (omega lt10) (digits_fixed w n)
+
+pub digits_fill : (z : ℕ) → Digits (fill z 48)
+digits_fill zero = λ k lt. absurd (omega lt)
+digits_fill (suc z) = digits_cons 48 (fill z 48) omega omega (digits_fill z)
+
+pub digits_append : (xs ys : List ℕ) → Digits xs → Digits ys → Digits (xs ++ ys)
+digits_append xs ys dx dy k lt =
+    let cases : (k < length xs) ⊎ (length xs ≤ k) = omega in
+    elim cases [
+      | inl here ↦ rw (get_or-append xs ys 0 k here) (dx k here)
+      | inr there ↦
+          rw (get_or-append_right xs ys 0 k there) (dy (k - length xs) (omega (lt, length-append xs ys, there)))
+    ]
+
+pub value_fill : (z : ℕ) → value_from 0 (fill z 48) ≡ 0
+value_fill zero = refl
+value_fill (suc z) = value_fill z
+
+pub value_zeros : (z : ℕ) (xs : List ℕ) → value_from 0 (fill z 48 ++ xs) ≡ value_from 0 xs
+value_zeros z xs = value_append 0 (fill z 48) xs ∙ ap (λ a. value_from a xs) (value_fill z)
+
+-- The last places of a number: those below `P` and the next one.
+pub mod_split : (n P : ℕ) → 0 < P → n % (P * 10) ≡ n / P % 10 * P + n % P
+mod_split n P big =
+    let e1 : P * (n / P) + n % P ≡ n = div-add-mod n P in
+    let e2 : 10 * (n / P / 10) + n / P % 10 ≡ n / P = div-add-mod (n / P) 10 in
+    let r0 : n % P < P = mod-lt n {m = P} big in
+    let r1 : n / P % 10 < 10 = mod-lt (n / P) {m = 10} omega in
+    grind (e1, e2, r0, r1)
+
+pub value_fixed : (acc w n : ℕ) → value_from acc (fixed w n) ≡ acc * 10 ^ w + n % 10 ^ w
+value_fixed acc zero n = omega
+value_fixed acc (suc w) n =
+    let ih = value_fixed (acc * 10 + (48 + n / 10 ^ w % 10 - 48)) w n in
+    let p : 10 ^ suc w ≡ 10 ^ w * 10 = pow-suc 10 w in
+    let one : 0 < 10 ^ w = one-le-pow w 10 omega in
+    let sp = mod_split n (10 ^ w) one in
+    let e : value_from acc (fixed (suc w) n) ≡ value_from (acc * 10 + (48 + n / 10 ^ w % 10 - 48)) (fixed w n) = refl in
+    grind (e, ih, p, sp)
+
+-- ---- How many digits
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+
+pub width_pos : (k n : ℕ) → 1 ≤ width_of k n
+width_pos zero n = omega
+width_pos (suc k) n = grind (width_pos k n)
+
+pub width_bound : (k n : ℕ) → n < 10 ^ suc k → n < 10 ^ width_of k n
+width_bound zero n lt = lt
+width_bound (suc k) n lt = elim (bool_cases (leb (10 ^ suc k) n)) [
+  | inl t ↦ rw t lt
+  | inr f ↦ rw f (width_bound k n (grind (f)))
+]
+
+pub width_le : (k j n : ℕ) → 1 ≤ j → n < 10 ^ j → width_of k n ≤ j
+width_le zero j n one lt = one
+width_le (suc k) j n one lt = elim (bool_cases (leb (10 ^ suc k) n)) [
+  | inl t ↦
+      let cases : (suc (suc k) ≤ j) ⊎ (j ≤ suc k) = omega in
+      elim cases [
+        | inl ok ↦ rw t ok
+        | inr bad ↦ absurd (grind (t, lt, pow-le-pow_right {n = 10} omega {i = j} {j = suc k} bad))
+      ]
+  | inr f ↦ rw f (width_le k j n one lt)
+]
+
+pub decimal_value : (n : ℕ) → n < 100000000000000000000 → value_from 0 (decimal n) ≡ n
+decimal_value n lt =
+    let w = width_bound 19 n lt in
+    let v : value_from 0 (decimal n) ≡ 0 * 10 ^ width_of 19 n + n % 10 ^ width_of 19 n = value_fixed 0 (width_of 19 n) n in
+    omega (v, mod-eq_of_lt w)
+
+-- ---- The years that `%Y` writes
+
+pub year4 : (n : ℕ) → 1000 ≤ n → n ≤ 9999 → year_text 48 (pos n) ≡ fixed 4 n
+year4 n lo hi = grind (lo, hi)
+
+pub year_small : (n : ℕ) → n ≤ 999 → year_text 48 (pos n) ≡ fill (4 - length (decimal n)) 48 ++ decimal n
+year_small n hi = grind (hi)
+
+pub year_big : (n : ℕ) → 9999 < n → year_text 48 (pos n) ≡ 43 ∷ (fill (4 - length (decimal n)) 48 ++ decimal n)
+year_big n lo = grind (lo)
+
+pub year_negative : (m : ℕ) → year_text 48 (negsuc m) ≡ 45 ∷ (fill (4 - length (decimal (suc m))) 48 ++ decimal (suc m))
+year_negative m = grind
+
+pub padded_digits : (n : ℕ) → n < 100000000000000000000
+    → Digits (fill (4 - length (decimal n)) 48 ++ decimal n)
+    × (length (fill (4 - length (decimal n)) 48 ++ decimal n) ≡ (4 - length (decimal n)) + length (decimal n))
+    × (1 ≤ length (decimal n))
+    × (value_from 0 (fill (4 - length (decimal n)) 48 ++ decimal n) ≡ n)
+    × (length (decimal n) ≡ width_of 19 n)
+padded_digits n lt =
+    let z = 4 - length (decimal n) in
+    let e : length (decimal n) ≡ width_of 19 n = length_fixed (width_of 19 n) n in
+    ( digits_append (fill z 48) (decimal n) (digits_fill z) (digits_fixed (width_of 19 n) n)
+    , length-append (fill z 48) (decimal n) ∙ ap (λ a. a + length (decimal n)) (length_fill z 48)
+    , omega (e, width_pos 19 n)
+    , value_zeros z (decimal n) ∙ decimal_value n lt
+    , e )
+
+-- The digits of a year after its sign, if it has one, and which sign
+abbrev pub YearRead : ℤ → Type 0
+YearRead y =
+    (ds : List ℕ) × Digits ds × (1 ≤ length ds) × (value_from 0 ds ≡ magnitude y) × (magnitude y ≤ 262144)
+    × ( ((year_text 48 y ≡ ds) × (length ds ≡ 4) × (y ≡ pos (magnitude y)))
+      ⊎ ((year_text 48 y ≡ 43 ∷ ds) × (y ≡ pos (magnitude y)))
+      ⊎ ((year_text 48 y ≡ 45 ∷ ds) × (y ≡ neg_ℤ (pos (magnitude y)))) )
+
+pub year_read : (y : ℤ) → IsYear y → YearRead y
+year_read (pos n) iy =
+    let top : n ≤ 262142 = grind (integers, iy) in
+    let lt : n < 100000000000000000000 = omega top in
+    let pd = padded_digits n lt in
+    let ds = fill (4 - length (decimal n)) 48 ++ decimal n in
+    let cases : (n ≤ 999) ⊎ (999 < n) = omega in
+    elim cases [
+      | inl small ↦
+          let four : width_of 19 n ≤ 4 = width_le 19 4 n omega (omega small) in
+          (ds, pd.0, omega (pd.1, pd.2), pd.3, omega top, inl (year_small n small, omega (pd.1, pd.4, four), refl))
+      | inr more ↦
+          let cases2 : (n ≤ 9999) ⊎ (9999 < n) = omega in
+          elim cases2 [
+            | inl mid ↦
+                let v : value_from 0 (fixed 4 n) ≡ 0 * 10 ^ 4 + n % 10 ^ 4 = value_fixed 0 4 n in
+                let m : n % 10000 ≡ n = mod-eq_of_lt {n = n} {m = 10000} (omega mid) in
+                ( fixed 4 n, digits_fixed 4 n, omega (length_fixed 4 n), omega (v, m), omega top
+                , inl (year4 n (omega more) mid, length_fixed 4 n, refl) )
+            | inr big ↦ (ds, pd.0, omega (pd.1, pd.2), pd.3, omega top, inr (inl (year_big n big, refl)))
+          ]
+    ]
+year_read (negsuc m) iy =
+    let top : m ≤ 262142 = grind (integers, iy) in
+    let lt : suc m < 100000000000000000000 = omega top in
+    let pd = padded_digits (suc m) lt in
+    ( fill (4 - length (decimal (suc m))) 48 ++ decimal (suc m), pd.0, omega (pd.1, pd.2), pd.3, omega top
+    , inr (inr (year_negative m, refl)) )
+
+pub read_minus : (y : ℤ) (r : YearRead y) → get_or (year_text 48 y) 0 0 ≡ 45
+    → (year_text 48 y ≡ 45 ∷ r.0) × (y ≡ neg_ℤ (pos (magnitude y)))
+read_minus y r first = elim r.5 [
+  | inl plain ↦ absurd (omega (rw plain.0 at first, r.1 0 r.2))
+  | inr signed ↦ elim signed [
+      | inl plus ↦ absurd (omega (rw plus.0 at first))
+      | inr minus ↦ minus
+    ]
+]
+
+pub read_plus : (y : ℤ) (r : YearRead y) → get_or (year_text 48 y) 0 0 ≡ 43
+    → (year_text 48 y ≡ 43 ∷ r.0) × (y ≡ pos (magnitude y))
+read_plus y r first = elim r.5 [
+  | inl plain ↦ absurd (omega (rw plain.0 at first, r.1 0 r.2))
+  | inr signed ↦ elim signed [
+      | inl plus ↦ plus
+      | inr minus ↦ absurd (omega (rw minus.0 at first))
+    ]
+]
+
+pub read_plain : (y : ℤ) (r : YearRead y) → get_or (year_text 48 y) 0 0 ≢ 45 → get_or (year_text 48 y) 0 0 ≢ 43
+    → (year_text 48 y ≡ r.0) × (length r.0 ≡ 4) × (y ≡ pos (magnitude y))
+read_plain y r no45 no43 = elim r.5 [
+  | inl plain ↦ plain
+  | inr signed ↦ elim signed [
+      | inl plus ↦ absurd (no43 (rw plus.0 refl))
+      | inr minus ↦ absurd (no45 (rw minus.0 refl))
+    ]
+]
+
+-- After the first byte
+pub starts_tail : (s : List ℕ) (i x : ℕ) (xs : List ℕ) → Starts s i (x ∷ xs) → Starts s (i + 1) xs
+starts_tail s i x xs st =
+    ( omega st.0
+    , λ k lt.
+        let e : i + 1 + k ≡ i + suc k = omega in
+        rw e (st.1 (suc k) (omega lt)) )
+
+pub year_len : (y : ℤ) (r : YearRead y) → 1 ≤ length (year_text 48 y)
+year_len y r = elim r.5 [
+  | inl plain ↦ rw plain.0 r.2
+  | inr signed ↦ elim signed [
+      | inl plus ↦ rw plus.0 omega
+      | inr minus ↦ rw minus.0 omega
+    ]
+]
+
+-- The digits after the sign, as `number` wants them
+pub signed_digits : (s : List ℕ) (i : ℕ) (y : ℤ) (sign : ℕ) (r : YearRead y) → year_text 48 y ≡ sign ∷ r.0
+    → Starts s i (year_text 48 y) → NoDigit s (i + length (year_text 48 y)) → 2 * length s < 18446744073709551616
+    → Starts s (i + 1) r.0 × Digits r.0 × (1 ≤ length r.0) × (length r.0 ≤ 18446744073709551615)
+      × (value_from 0 r.0 < 1000000000000000000) × NoDigit s (i + 1 + length r.0)
+      × (i + 1 + length r.0 ≡ i + length (year_text 48 y))
+signed_digits s i y sign r e st nd small =
+    let st2 : Starts s i (sign ∷ r.0) = rw e at st in
+    let tail = starts_tail s i sign r.0 st2 in
+    let len : i + 1 + length r.0 ≡ i + length (year_text 48 y) = rw e omega in
+    (tail, r.1, r.2, omega (tail.0, small), omega (r.3, r.4), rw len nd, len)
+
+-- The first byte of the year is what `at` reads.
+pub first_byte : (s : List ℕ) (i a : ℕ) (y : ℤ) (r : YearRead y) → Starts s i (year_text 48 y) → a ≡ get_or s i 256
+    → a ≡ get_or (year_text 48 y) 0 0
+first_byte s i a y r st e =
+    let f0 : get_or s (i + 0) 256 ≡ get_or (year_text 48 y) 0 0 = st.1 0 (year_len y r) in
+    let e0 : i + 0 ≡ i = omega in
+    e ∙ rw e0 at f0
+
+-- ---- `signed_year`
+
+pub parse-signed_year-returns-in_err-end-clause-year {𝓁} : parse-signed_year-returns-in_err-end-clause-year-goal {𝓁}
+parse-signed_year-returns-in_err-end-clause-year known y iy st nd =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let a = first_byte s i known.at-a.result y r st known.at-a.ensures.value in
+    let m = read_minus y r (sym a ∙ known.if-a-eq45.is) in
+    let sd = signed_digits s i y 45 r m.0 st nd (omega (known.ranges.s-length, known.wide_words.address_space)) in
+    let got = known.number-end.ensures.digits r.0 sd.0 sd.1 sd.2 sd.3 sd.4 (inr sd.5) in
+    absurd (cc (got, known.in_err-end.is))
+
+pub parse-signed_year-returns-then-v-gt2147483648-clause-year {𝓁} : parse-signed_year-returns-then-v-gt2147483648-clause-year-goal {𝓁}
+parse-signed_year-returns-then-v-gt2147483648-clause-year known y iy st nd =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let a = first_byte s i known.at-a.result y r st known.at-a.ensures.value in
+    let m = read_minus y r (sym a ∙ known.if-a-eq45.is) in
+    let sd = signed_digits s i y 45 r m.0 st nd (omega (known.ranges.s-length, known.wide_words.address_space)) in
+    let got = known.number-end.ensures.digits r.0 sd.0 sd.1 sd.2 sd.3 sd.4 (inr sd.5) in
+    let fe : known.in_ok-end.field-0 ≡ (i + 1 + length r.0, value_from 0 r.0) = cc (got, known.in_ok-end.is) in
+    absurd (omega (ap (λ q. q.1) fe, r.3, r.4, known.if-v-gt2147483648.is))
+
+pub parse-signed_year-returns-then-a-eq45-clause-year {𝓁} : parse-signed_year-returns-then-a-eq45-clause-year-goal {𝓁}
+parse-signed_year-returns-then-a-eq45-clause-year known y iy st nd =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let a = first_byte s i known.at-a.result y r st known.at-a.ensures.value in
+    let m = read_minus y r (sym a ∙ known.if-a-eq45.is) in
+    let sd = signed_digits s i y 45 r m.0 st nd (omega (known.ranges.s-length, known.wide_words.address_space)) in
+    let got = known.number-end.ensures.digits r.0 sd.0 sd.1 sd.2 sd.3 sd.4 (inr sd.5) in
+    let fe : known.in_ok-end.field-0 ≡ (i + 1 + length r.0, value_from 0 r.0) = cc (got, known.in_ok-end.is) in
+    rw (ap (λ q. q.0) fe, ap (λ q. q.1) fe, r.3, sd.6, ← m.1) refl
+
+pub parse-signed_year-returns-in_err-end-2-clause-year {𝓁} : parse-signed_year-returns-in_err-end-2-clause-year-goal {𝓁}
+parse-signed_year-returns-in_err-end-2-clause-year known y iy st nd =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let a = first_byte s i known.at-a.result y r st known.at-a.ensures.value in
+    let m = read_plus y r (sym a ∙ known.if-a-eq43.is) in
+    let sd = signed_digits s i y 43 r m.0 st nd (omega (known.ranges.s-length, known.wide_words.address_space)) in
+    let got = known.number-end-then-a-eq43.ensures.digits r.0 sd.0 sd.1 sd.2 sd.3 sd.4 (inr sd.5) in
+    absurd (cc (got, known.in_err-end-2.is))
+
+pub parse-signed_year-returns-then-v-gt2147483647-clause-year {𝓁} : parse-signed_year-returns-then-v-gt2147483647-clause-year-goal {𝓁}
+parse-signed_year-returns-then-v-gt2147483647-clause-year known y iy st nd =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let a = first_byte s i known.at-a.result y r st known.at-a.ensures.value in
+    let m = read_plus y r (sym a ∙ known.if-a-eq43.is) in
+    let sd = signed_digits s i y 43 r m.0 st nd (omega (known.ranges.s-length, known.wide_words.address_space)) in
+    let got = known.number-end-then-a-eq43.ensures.digits r.0 sd.0 sd.1 sd.2 sd.3 sd.4 (inr sd.5) in
+    let fe : known.in_ok-end-2.field-0 ≡ (i + 1 + length r.0, value_from 0 r.0) = cc (got, known.in_ok-end-2.is) in
+    absurd (omega (ap (λ q. q.1) fe, r.3, r.4, known.if-v-gt2147483647.is))
+
+pub parse-signed_year-returns-then-a-eq43-clause-year {𝓁} : parse-signed_year-returns-then-a-eq43-clause-year-goal {𝓁}
+parse-signed_year-returns-then-a-eq43-clause-year known y iy st nd =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let a = first_byte s i known.at-a.result y r st known.at-a.ensures.value in
+    let m = read_plus y r (sym a ∙ known.if-a-eq43.is) in
+    let sd = signed_digits s i y 43 r m.0 st nd (omega (known.ranges.s-length, known.wide_words.address_space)) in
+    let got = known.number-end-then-a-eq43.ensures.digits r.0 sd.0 sd.1 sd.2 sd.3 sd.4 (inr sd.5) in
+    let fe : known.in_ok-end-2.field-0 ≡ (i + 1 + length r.0, value_from 0 r.0) = cc (got, known.in_ok-end-2.is) in
+    rw (ap (λ q. q.0) fe, ap (λ q. q.1) fe, r.3, sd.6, ← m.1) refl
+
+-- The first byte of a year is no white space.
+pub year_visible : (y : ℤ) (r : YearRead y) → (33 ≤ get_or (year_text 48 y) 0 0) × (get_or (year_text 48 y) 0 0 < 128)
+year_visible y r = elim r.5 [
+  | inl plain ↦ let d = r.1 0 r.2 in rw plain.0 (omega d.0, omega d.1)
+  | inr signed ↦ elim signed [
+      | inl plus ↦ rw plus.0 (omega, omega)
+      | inr minus ↦ rw minus.0 (omega, omega)
+    ]
+]
+
+pub parse-numeric-returns-then-c-eq89-clause-year {𝓁} : parse-numeric-returns-then-c-eq89-clause-year-goal {𝓁}
+parse-numeric-returns-then-c-eq89-clause-year known y c89 iy st nd none =
+    let s = known.args.s.now in
+    let i = known.args.i in
+    let r = year_read y iy in
+    let f = first_byte s i (get_or s i 256) y r st refl in
+    let vis = year_visible y r in
+    let same : known.skip_space-i.result ≡ i = known.skip_space-i.ensures.visible (omega (f, vis.0)) (omega (f, vis.1)) in
+    let st2 : Starts s known.skip_space-i.result (year_text 48 y) = rw same st in
+    let nd2 : NoDigit s (known.skip_space-i.result + length (year_text 48 y)) = rw same nd in
+    rw (← same) (known.year_item.ensures.year y refl iy st2 nd2 none)
+
+-- ---- Where the parts of a written date and time are
+
+pub at_after : (Y T : List ℕ) (j n : ℕ) → n ≡ length Y + j → get_or (Y ++ T) n 256 ≡ get_or T j 256
+at_after Y T j n e =
+    let back : n - length Y ≡ j = omega e in
+    rw (get_or-append_right Y T 256 n (omega e), back) refl
+
+pub default_free : (xs : List ℕ) (k : ℕ) → k < length xs → get_or xs k 256 ≡ get_or xs k 0
+default_free xs k lt = cc (get_elem?-eq-get_or xs 256 {n = k} lt, get_elem?-eq-get_or xs 0 {n = k} lt)
+
+pub starts_front : (Y T : List ℕ) → Starts (Y ++ T) 0 Y
+starts_front Y T =
+    ( omega (length-append Y T)
+    , λ k lt.
+        let e : 0 + k ≡ k = omega in
+        rw (e, get_or-append Y T 256 k lt) (default_free Y k lt) )
+
+pub starts2 : (s : List ℕ) (n a b : ℕ) → get_or s n 256 ≡ a → get_or s (n + 1) 256 ≡ b → n + 2 ≤ length s
+    → Starts s n [ a, b ]
+starts2 s n a b ea eb le = (le, go)
+  where
+    go : (k : ℕ) → k < 2 → get_or s (n + k) 256 ≡ get_or [ a, b ] k 0
+    go zero lt = let e : n + 0 ≡ n = omega in rw e ea
+    go (suc zero) lt = let e : n + suc zero ≡ n + 1 = omega in rw e eb
+    go (suc (suc k)) lt = absurd (omega lt)
+
+pub dt_layout : (s : List ℕ) (y : ℤ) (m d h mi sec : ℕ) → s ≡ ymd_hms_text y m d h mi sec
+    → Starts s 0 (year_text 48 y)
+    × (get_or s (length (year_text 48 y)) 256 ≡ 45)
+    × Starts s (length (year_text 48 y) + 1) (digits2 m)
+    × (get_or s (length (year_text 48 y) + 3) 256 ≡ 45)
+    × Starts s (length (year_text 48 y) + 4) (digits2 d)
+    × (get_or s (length (year_text 48 y) + 6) 256 ≡ 32)
+    × (get_or s (length (year_text 48 y) + 6 + 1) 256 ≡ 48 + h / 10 % 10)
+    × Starts s (length (year_text 48 y) + 6 + 1) (digits2 h)
+    × (get_or s (length (year_text 48 y) + 6 + 1 + 2) 256 ≡ 58)
+    × Starts s (length (year_text 48 y) + 6 + 1 + 3) (digits2 mi)
+    × (get_or s (length (year_text 48 y) + 6 + 1 + 5) 256 ≡ 58)
+    × Starts s (length (year_text 48 y) + 6 + 1 + 6) (digits2 sec)
+    × (length s ≡ length (year_text 48 y) + 6 + 1 + 8)
+dt_layout s y m d h mi sec e =
+    let Y = year_text 48 y in
+    let T = 45 ∷ (digits2 m ++ (45 ∷ (digits2 d ++ (32 ∷ (digits2 h ++ (58 ∷ (digits2 mi ++ (58 ∷ digits2 sec)))))))) in
+    let whole : s ≡ Y ++ T = e in
+    let L = length Y in
+    let len : length s ≡ L + 15 = rw whole (length-append Y T) in
+    let b : (j : ℕ) → get_or s (L + j) 256 ≡ get_or T j 256 = λ j. rw whole (at_after Y T j (L + j) refl) in
+    let b2 : (j k : ℕ) → k ≡ L + j → get_or s k 256 ≡ get_or T j 256 = λ j k ek. rw ek (b j) in
+    ( rw whole (starts_front Y T)
+    , b2 0 L omega
+    , starts2 s (L + 1) _ _ (b 1) (b2 2 (L + 1 + 1) omega) (omega len)
+    , b 3
+    , starts2 s (L + 4) _ _ (b 4) (b2 5 (L + 4 + 1) omega) (omega len)
+    , b 6
+    , b2 7 (L + 6 + 1) omega
+    , starts2 s (L + 6 + 1) _ _ (b2 7 (L + 6 + 1) omega) (b2 8 (L + 6 + 1 + 1) omega) (omega len)
+    , b2 9 (L + 6 + 1 + 2) omega
+    , starts2 s (L + 6 + 1 + 3) _ _ (b2 10 (L + 6 + 1 + 3) omega) (b2 11 (L + 6 + 1 + 3 + 1) omega) (omega len)
+    , b2 12 (L + 6 + 1 + 5) omega
+    , starts2 s (L + 6 + 1 + 6) _ _ (b2 13 (L + 6 + 1 + 6) omega) (b2 14 (L + 6 + 1 + 6 + 1) omega) (omega len)
+    , omega len )
+
+-- ---- `parse_ymd_hms`
+
+pub parse-parse_ymd_hms-returns-in_err-i {𝓁} : parse-parse_ymd_hms-returns-in_err-i-goal {𝓁}
+parse-parse_ymd_hms-returns-in_err-i known y m d h mi sec iy m1 m12 d1 d31 h23 mi59 s60 e =
+    let l = dt_layout known.args.s.now y m d h mi sec e in
+    let r = known.ymd-i.ensures.value y m d iy m1 m12 d1 d31 known.new-p.ensures.value l.0 l.1 l.2 l.3 l.4 in
+    absurd (cc (r.0, known.in_err-i.is))
+
+pub parse-parse_ymd_hms-returns-in_err-i-2 {𝓁} : parse-parse_ymd_hms-returns-in_err-i-2-goal {𝓁}
+parse-parse_ymd_hms-returns-in_err-i-2 known y m d h mi sec iy m1 m12 d1 d31 h23 mi59 s60 e =
+    let l = dt_layout known.args.s.now y m d h mi sec e in
+    let r = known.ymd-i.ensures.value y m d iy m1 m12 d1 d31 known.new-p.ensures.value l.0 l.1 l.2 l.3 l.4 in
+    let fi : known.in_ok-i.field-0 ≡ length (year_text 48 y) + 6 = cc (r.0, known.in_ok-i.is) in
+    let ml : h / 10 % 10 < 10 = mod-lt (h / 10) {m = 10} omega in
+    let g32 : get_or known.args.s.now known.in_ok-i.field-0 256 ≡ 32 = rw fi l.5 in
+    let g33 : 33 ≤ get_or known.args.s.now (known.in_ok-i.field-0 + 1) 256 = rw fi (omega l.6) in
+    let g128 : get_or known.args.s.now (known.in_ok-i.field-0 + 1) 256 < 128 = rw fi (omega (l.6, ml)) in
+    let sk : known.skip_space-i.result ≡ length (year_text 48 y) + 6 + 1 =
+          known.skip_space-i.ensures.space g32 g33 g128 ∙ ap (λ x. x + 1) fi in
+    let hv = known.hms-i.ensures.value h mi sec h23 mi59 s60 (rw r.1 refl) (rw r.1 refl) (rw r.1 refl) (rw r.1 refl)
+          (rw sk l.7) (rw sk l.8) (rw sk l.9) (rw sk l.10) (rw sk l.11) in
+    absurd (cc (hv.0, known.in_err-i-2.is))
+
+pub parse-parse_ymd_hms-returns-then-i-len {𝓁} : parse-parse_ymd_hms-returns-then-i-len-goal {𝓁}
+parse-parse_ymd_hms-returns-then-i-len known y m d h mi sec iy m1 m12 d1 d31 h23 mi59 s60 e =
+    let l = dt_layout known.args.s.now y m d h mi sec e in
+    let r = known.ymd-i.ensures.value y m d iy m1 m12 d1 d31 known.new-p.ensures.value l.0 l.1 l.2 l.3 l.4 in
+    let fi : known.in_ok-i.field-0 ≡ length (year_text 48 y) + 6 = cc (r.0, known.in_ok-i.is) in
+    let ml : h / 10 % 10 < 10 = mod-lt (h / 10) {m = 10} omega in
+    let g32 : get_or known.args.s.now known.in_ok-i.field-0 256 ≡ 32 = rw fi l.5 in
+    let g33 : 33 ≤ get_or known.args.s.now (known.in_ok-i.field-0 + 1) 256 = rw fi (omega l.6) in
+    let g128 : get_or known.args.s.now (known.in_ok-i.field-0 + 1) 256 < 128 = rw fi (omega (l.6, ml)) in
+    let sk : known.skip_space-i.result ≡ length (year_text 48 y) + 6 + 1 =
+          known.skip_space-i.ensures.space g32 g33 g128 ∙ ap (λ x. x + 1) fi in
+    let hv = known.hms-i.ensures.value h mi sec h23 mi59 s60 (rw r.1 refl) (rw r.1 refl) (rw r.1 refl) (rw r.1 refl)
+          (rw sk l.7) (rw sk l.8) (rw sk l.9) (rw sk l.10) (rw sk l.11) in
+    let f2 : known.in_ok-i-2.field-0 ≡ known.skip_space-i.result + 8 = cc (hv.0, known.in_ok-i-2.is) in
+    absurd (omega (f2, sk, l.12, known.len.ensures.value, known.if-i-len.is))
+
+pub parse-parse_ymd_hms-returns {𝓁} : parse-parse_ymd_hms-returns-goal {𝓁}
+parse-parse_ymd_hms-returns known y m d h mi sec iy m1 m12 d1 d31 h23 mi59 s60 e =
+    let l = dt_layout known.args.s.now y m d h mi sec e in
+    let r = known.ymd-i.ensures.value y m d iy m1 m12 d1 d31 known.new-p.ensures.value l.0 l.1 l.2 l.3 l.4 in
+    let fi : known.in_ok-i.field-0 ≡ length (year_text 48 y) + 6 = cc (r.0, known.in_ok-i.is) in
+    let ml : h / 10 % 10 < 10 = mod-lt (h / 10) {m = 10} omega in
+    let g32 : get_or known.args.s.now known.in_ok-i.field-0 256 ≡ 32 = rw fi l.5 in
+    let g33 : 33 ≤ get_or known.args.s.now (known.in_ok-i.field-0 + 1) 256 = rw fi (omega l.6) in
+    let g128 : get_or known.args.s.now (known.in_ok-i.field-0 + 1) 256 < 128 = rw fi (omega (l.6, ml)) in
+    let sk : known.skip_space-i.result ≡ length (year_text 48 y) + 6 + 1 =
+          known.skip_space-i.ensures.space g32 g33 g128 ∙ ap (λ x. x + 1) fi in
+    let hv = known.hms-i.ensures.value h mi sec h23 mi59 s60 (rw r.1 refl) (rw r.1 refl) (rw r.1 refl) (rw r.1 refl)
+          (rw sk l.7) (rw sk l.8) (rw sk l.9) (rw sk l.10) (rw sk l.11) in
+    rw (hv.1, r.1) refl
+
+-- ---- Reading back what `format` writes
+
+pub parse-impl-NaiveDate-parse_from_str-returns-in_err-p-clause-round_trip {𝓁}
+    : parse-impl-NaiveDate-parse_from_str-returns-in_err-p-clause-round_trip-goal {𝓁}
+parse-impl-NaiveDate-parse_from_str-returns-in_err-p-clause-round_trip known n ef sh =
+    let p = sh.0 in
+    let b = date_bounds n p sh.1 in
+    let e : known.args.s.now ≡ ymd_text p.year p.month p.day = cc (sh.2, writes_ymd p (omega b.2) (omega b.4)) in
+    absurd (cc (known.parse-p.ensures.ymd p.year p.month p.day ef b.0 b.1 b.2 b.3 b.4 e, known.in_err-p.is))
+
+pub parse-impl-NaiveDate-parse_from_str-returns-clause-round_trip {𝓁}
+    : parse-impl-NaiveDate-parse_from_str-returns-clause-round_trip-goal {𝓁}
+parse-impl-NaiveDate-parse_from_str-returns-clause-round_trip known n ef sh =
+    let p = sh.0 in
+    let b = date_bounds n p sh.1 in
+    let e : known.args.s.now ≡ ymd_text p.year p.month p.day = cc (sh.2, writes_ymd p (omega b.2) (omega b.4)) in
+    let f : known.in_ok-p.field-0 ≡ ymd_fields p.year p.month p.day =
+          cc (known.parse-p.ensures.ymd p.year p.month p.day ef b.0 b.1 b.2 b.3 b.4 e, known.in_ok-p.is) in
+    let df : DateFields known.in_ok-p.field-0 p.year p.month p.day =
+          rw f (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl) in
+    known.to_naive_date.ensures.ymd p.year p.month p.day n df b.0 b.2 b.4 (ymd_of_parts n p sh.1)
+
+pub parse-impl-NaiveDateTime-parse_from_str-returns-in_err-p-clause-round_trip {𝓁}
+    : parse-impl-NaiveDateTime-parse_from_str-returns-in_err-p-clause-round_trip-goal {𝓁}
+parse-impl-NaiveDateTime-parse_from_str-returns-in_err-p-clause-round_trip known n t ef lt fz sh =
+    let p = sh.0 in
+    let b = date_bounds n p sh.1 in
+    let tp = time_parts t lt fz in
+    let e : known.args.s.now ≡ ymd_hms_text p.year p.month p.day (hour_of t) (minute_of t) (second_of t) =
+          cc (sh.2, writes_ymd_hms p t (omega b.2) (omega b.4) (omega tp.0) (omega tp.1) (omega tp.2)) in
+    absurd
+      (cc (known.parse-p.ensures.ymd_hms p.year p.month p.day (hour_of t) (minute_of t) (second_of t) ef b.0 b.1 b.2
+        b.3 b.4 tp.0 tp.1 (omega tp.2) e, known.in_err-p.is))
+
+pub parse-impl-NaiveDateTime-parse_from_str-returns-clause-round_trip {𝓁}
+    : parse-impl-NaiveDateTime-parse_from_str-returns-clause-round_trip-goal {𝓁}
+parse-impl-NaiveDateTime-parse_from_str-returns-clause-round_trip known n t ef lt fz sh =
+    let p = sh.0 in
+    let b = date_bounds n p sh.1 in
+    let tp = time_parts t lt fz in
+    let e : known.args.s.now ≡ ymd_hms_text p.year p.month p.day (hour_of t) (minute_of t) (second_of t) =
+          cc (sh.2, writes_ymd_hms p t (omega b.2) (omega b.4) (omega tp.0) (omega tp.1) (omega tp.2)) in
+    let f : known.in_ok-p.field-0 ≡ ymd_hms_fields p.year p.month p.day (hour_of t) (minute_of t) (second_of t) =
+          cc (known.parse-p.ensures.ymd_hms p.year p.month p.day (hour_of t) (minute_of t) (second_of t) ef b.0 b.1
+            b.2 b.3 b.4 tp.0 tp.1 (omega tp.2) e, known.in_ok-p.is) in
+    let h = known.to_naive_datetime.ensures.ymd_hms p.year p.month p.day (hour_of t) (minute_of t) (second_of t) n f
+          b.0 b.2 b.4 (ymd_of_parts n p sh.1) tp.0 tp.1 tp.2 in
+    subst
+      (λ x. elim known.to_naive_datetime.result [
+        | Ok dt ↦ (dt.date ≡ n) × (dt.time.secs ≡ x) × (dt.time.frac ≡ 0)
+        | Err _ ↦ ⊥
+      ])
+      tp.3 h

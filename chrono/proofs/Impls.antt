@@ -1,0 +1,30 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `==`, `<` and the rest on `NaiveDate` compare the days, which are numbers, so they are a total order, and `==` is
+-- its ties.
+from Rattle.core.specs.Lemmas.Traits.Cmp use nat_total, ties
+from Rattle.core.specs.Lemmas.Traits.PartialCmp use of_ties, of_total
+from Rattle.core.specs.Traits.Cmp use IsEquivalence, IsPartialEquivalence, IsPartialOrder, IsTotalOrder, is_eq, nat_cmp
+from Prim.Native.Nat use ℕ
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub date-impl-Ord-for-NaiveDate-total : IsTotalOrder nat_cmp
+date-impl-Ord-for-NaiveDate-total = nat_total
+
+pub date-impl-PartialEq-for-NaiveDate-laws : IsPartialEquivalence (λ (a b : ℕ). is_eq (nat_cmp a b))
+date-impl-PartialEq-for-NaiveDate-laws = of_ties nat_total
+
+pub date-impl-Eq-for-NaiveDate-laws : IsEquivalence (λ (a b : ℕ). is_eq (nat_cmp a b))
+date-impl-Eq-for-NaiveDate-laws = ties nat_total
+
+pub date-impl-PartialOrd-for-NaiveDate-laws :
+    IsPartialOrder (λ (a b : ℕ). is_eq (nat_cmp a b)) (λ (a b : ℕ). some (nat_cmp a b))
+date-impl-PartialOrd-for-NaiveDate-laws = of_total nat_total
+
+pub date-impl-Ord-for-NaiveDate-matches_partial_cmp : (x y : ℕ) → some (nat_cmp x y) ≡ some (nat_cmp x y)
+date-impl-Ord-for-NaiveDate-matches_partial_cmp = λ _ _. refl
+
+pub date-impl-Ord-for-NaiveDate-matches_eq : (x y : ℕ) → is_eq (nat_cmp x y) ≡ is_eq (nat_cmp x y)
+date-impl-Ord-for-NaiveDate-matches_eq = λ _ _. refl

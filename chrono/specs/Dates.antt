@@ -1,0 +1,138 @@
+-- Copyright 2026 The chrono-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A date of the crate, packed as the crate packs it, and what the constructors give.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.chrono.specs.Calendar use
+    IsDate, IsYear, all_days, day_number, days_in_years, first_day, is_leap, month_length, place, weekday_of,
+    year_length
+from RattleGenerated.Prelude use None, Option, Some, min
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.Path use ◌≡◌
+
+-- ---- The packed form: `(year + 262144) << 13 | ordinal << 4 | flags`
+
+-- What makes `(ordinal + it) % 7` the weekday, from 1 to 7, with 7 for 0
+abbrev pub start_flag : ℕ → ℕ
+start_flag place = cond (eqb ((days_in_years (place - 1) + 6) % 7) 0) 7 ((days_in_years (place - 1) + 6) % 7)
+
+-- 8 for a common year, 0 for a leap year, and the start
+abbrev pub flags : ℕ → ℕ
+flags place = cond (is_leap place) 0 8 + start_flag place
+
+abbrev pub pack : (place ordinal : ℕ) → ℕ
+pack place ordinal = (place - 256) * 8192 + ordinal * 16 + flags place
+
+abbrev pub place_of : ℕ → ℕ
+place_of yof = yof / 8192 + 256
+
+abbrev pub ordinal_of : ℕ → ℕ
+ordinal_of yof = yof % 8192 / 16
+
+-- The day that it stands for
+abbrev pub days_of : ℕ → ℕ
+days_of yof = days_in_years (place_of yof - 1) + (ordinal_of yof - 1)
+
+-- A date of the crate: a year from -262143 to 262142, a day of that year, and the year's flags
+abbrev pub Packed : ℕ → Type 0
+Packed yof =
+    (257 ≤ place_of yof) × (place_of yof ≤ 524542) × (1 ≤ ordinal_of yof)
+    × (ordinal_of yof ≤ year_length (is_leap (place_of yof))) × (yof ≡ pack (place_of yof) (ordinal_of yof))
+
+-- The year at that place
+abbrev pub year_at : ℕ → ℤ
+year_at p = pos p -ℤ pos 262400
+
+-- ---- Constructors
+
+abbrev pub year_ok : ℤ → Bool
+year_ok year = leb_ℤ (negsuc 262142) year && leb_ℤ year (pos 262142)
+
+-- The day of the year, month and day, if there is one
+abbrev pub ymd : (year : ℤ) (month day : ℕ) → Option ℕ
+ymd year month day =
+    cond (year_ok year && leb 1 month && leb month 12 && leb 1 day && leb day (month_length (is_leap (place year)) month))
+      (Some (day_number (place year) month day)) None
+
+-- The so manieth day of the year, counted from 1, if there is one
+abbrev pub yo : (year : ℤ) (ordinal : ℕ) → Option ℕ
+yo year ordinal =
+    cond (year_ok year && leb 1 ordinal && leb ordinal (year_length (is_leap (place year))))
+      (Some (days_in_years (place year - 1) + (ordinal - 1))) None
+
+-- The day so many days after, if it is a day of the crate
+abbrev pub shift : (days : ℕ) (by : ℤ) → Option ℕ
+shift days by =
+    cond (leb_ℤ (pos first_day) (pos days +ℤ by) && ltb_ℤ (pos days +ℤ by) (pos all_days))
+      (Some (magnitude (pos days +ℤ by))) None
+
+-- ---- Parts of a day
+
+-- The year of the day
+abbrev pub YearOf : (days : ℕ) (year : ℤ) → Type 0
+YearOf days year =
+    (ordinal : ℕ) × IsYear year × (1 ≤ ordinal) × (ordinal ≤ year_length (is_leap (place year)))
+    × (days_in_years (place year - 1) + (ordinal - 1) ≡ days)
+
+-- The day of its year, from 1
+abbrev pub OrdinalOf : (days : ℕ) (ordinal : ℕ) → Type 0
+OrdinalOf days ordinal =
+    (year : ℤ) × IsYear year × (1 ≤ ordinal) × (ordinal ≤ year_length (is_leap (place year)))
+    × (days_in_years (place year - 1) + (ordinal - 1) ≡ days)
+
+-- The month of the day, from 1
+abbrev pub MonthOf : (days : ℕ) (month : ℕ) → Type 0
+MonthOf days month =
+    (year : ℤ) × (day : ℕ) × IsYear year × IsDate (place year) month day × (day_number (place year) month day ≡ days)
+
+-- The day of its month, from 1
+abbrev pub DayOf : (days : ℕ) (day : ℕ) → Type 0
+DayOf days day =
+    (year : ℤ) × (month : ℕ) × IsYear year × IsDate (place year) month day × (day_number (place year) month day ≡ days)
+
+-- ---- ISO weeks
+
+-- The Monday of the first week of the year at that place: the week with 4 January
+abbrev pub week_one : ℕ → ℕ
+week_one p = days_in_years (p - 1) + 3 - weekday_of (days_in_years (p - 1) + 3)
+
+-- The weeks of that ISO year, 52 or 53
+abbrev pub iso_weeks : ℕ → ℕ
+iso_weeks p = (week_one (p + 1) - week_one p) / 7
+
+-- The day itself, if it is one of the crate
+abbrev pub in_crate : ℕ → Option ℕ
+in_crate n = cond (leb first_day n && ltb n all_days) (Some n) None
+
+-- The day of that week of that ISO year, with the weekday from 0 for Monday, if there is one. A year beyond
+-- -262144 to 262143 has no day of the crate.
+abbrev pub isoywd : (year : ℤ) (week weekday : ℕ) → Option ℕ
+isoywd year week weekday =
+    cond (leb_ℤ (negsuc 262143) year && leb_ℤ year (pos 262143) && leb 1 week && leb week (iso_weeks (place year)))
+      (in_crate (week_one (place year) + (week - 1) * 7 + weekday)) None
+
+-- The ISO year and the week of the day
+abbrev pub IsoWeekOf : (days : ℕ) (year : ℤ) (week : ℕ) → Type 0
+IsoWeekOf days year week =
+    (leb_ℤ (negsuc 262143) year ≡ true) × (leb_ℤ year (pos 262143) ≡ true)
+    × (week_one (place year) ≤ days) × (days < week_one (place year + 1))
+    × (week ≡ (days - week_one (place year)) / 7 + 1)
+
+-- ---- Months
+
+-- So many months after the date at that place, month and day, with the day made the last of the month if the month
+-- is shorter. The months are counted from the first month at place 0, which is a whole number of years before.
+abbrev pub months_later : (place month day : ℕ) (by : ℤ) → Option ℕ
+months_later p m d by =
+    cond (leb_ℤ (pos 3084) (pos (p * 12 + (m - 1)) +ℤ by) && leb_ℤ (pos (p * 12 + (m - 1)) +ℤ by) (pos 6294515))
+      (Some (day_number (magnitude (pos (p * 12 + (m - 1)) +ℤ by) / 12) (magnitude (pos (p * 12 + (m - 1)) +ℤ by) % 12 + 1)
+        (min d (month_length (is_leap (magnitude (pos (p * 12 + (m - 1)) +ℤ by) / 12))
+          (magnitude (pos (p * 12 + (m - 1)) +ℤ by) % 12 + 1)))))
+      None
+
+abbrev pub AddsMonths : (days : ℕ) (by : ℤ) → Option ℕ → Type 0
+AddsMonths days by result =
+    (p : ℕ) × (m : ℕ) × (d : ℕ) × IsDate p m d × (day_number p m d ≡ days) × (result ≡ months_later p m d by)
