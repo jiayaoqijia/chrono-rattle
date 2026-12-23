@@ -6,3 +6,4 @@
 pub mod Calendar
 pub mod Packed
 pub mod Years
+pub mod Unique

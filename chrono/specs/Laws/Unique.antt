@@ -4,10 +4,12 @@
 -- A day has one year, one month and one day of the month: the parts that `DateOf` names make the day again.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.chrono.specs use
-    DateOf, IsDate, IsYear, before_month, year_ok, day_number, days_in_years, is_leap, month_length, month_lengths, place, sum,
-    year_length, ymd, digits2, formatted, hour_of, minute_of, second_of, two, ymd_format, ymd_hms_format,
-    ymd_hms_text, ymd_text
+from Rattle.chrono.specs.Calendar use
+    IsDate, IsYear, before_month, day_number, days_in_years, is_leap, month_length, month_lengths, place, sum,
+    year_length
+from Rattle.chrono.specs.Dates use year_ok, ymd
+from Rattle.chrono.specs.Formats use DateOf, digits2, formatted, hour_of, minute_of, second_of, two
+from Rattle.chrono.specs.Parses use ymd_format, ymd_hms_format, ymd_hms_text, ymd_text
 from Rattle.chrono.types use format-Day as Day, time-NaiveTime as NaiveTime
 from RattleGenerated.Prelude use None, Some, ℤ
 from RattleIntegers.Proofs.Integer use integers

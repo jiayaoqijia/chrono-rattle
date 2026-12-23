@@ -243,8 +243,10 @@ flowchart LR
 | `Datelike`, `Timelike` | Each method has the contract of the type's own method |
 
 `week_later` and `shift_is` in [`chrono/specs/Lemmas.antt`](chrono/specs/Lemmas.antt) say that a date a week later
-is the same day of the week, and that a shifted date's day number is the sum. [`example`](example) uses the first: its
-function `next_week` adds seven days, and its contract says that the result falls on the same day of the week.
+is the same day of the week, and that a shifted date's day number is the sum; `writes_every_date`, that `format` with
+`%Y-%m-%d` is never an error. [`example`](example) uses them: its function `next_week` adds seven days, and its
+contract says that the result falls on the same day of the week; its function `read_back` writes a date with
+`format` and reads it with `parse_from_str`, and its contract says that it always gives the same date.
 
 ### What the proofs rest on
 

@@ -24,7 +24,7 @@ from Rattle.chrono.crate.needs use
 from Rattle.chrono.specs use
     Digits, NoDigit, Starts, decimal, digits2, fill, fixed, value_from, width_of, year_text, ymd_hms_text, ymd_text
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
-from Rattle.chrono.crate.proofs.Unique use date_bounds, time_parts, writes_ymd, writes_ymd_hms, ymd_of_parts
+from Rattle.chrono.specs.Laws.Unique use date_bounds, time_parts, writes_ymd, writes_ymd_hms, ymd_of_parts
 from Rattle.chrono.specs use DateFields, hour_of, minute_of, second_of, ymd_fields, ymd_hms_fields
 from RattleGenerated.Prelude use Err, None, Ok, Some
 from native.List use

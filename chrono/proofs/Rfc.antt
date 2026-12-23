@@ -13,7 +13,7 @@ from Rattle.chrono.crate.needs use
     parse-fraction_at-returns-then-v-ge1000000000-clause-written-goal, parse-nanosecond-loop-j-preserved-goal
 from Rattle.chrono.crate.proofs.Parses use
     at_after, default_free, digits_fixed, got, length_fixed, starts2, starts_front, starts_tail, value_fixed
-from Rattle.chrono.crate.proofs.Unique use date_bounds, ymd_of_parts
+from Rattle.chrono.specs.Laws.Unique use date_bounds, ymd_of_parts
 from Rattle.chrono.specs use
     hms_ok, DateOf, hour_of, minute_of, nano_of, rfc3339, second_of, secs_ok, ymd, iso_year, leap_nano, leap_sec, offset_ok,
     Digits, NoDigit, Starts, auto_fraction, digits2, fixed, rfc_text, sign_byte, value_from, zone_minutes

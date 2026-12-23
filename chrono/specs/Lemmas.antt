@@ -2,11 +2,16 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 
 -- Facts about dates for the proofs of programs that use them.
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.chrono.specs.Calendar use weekday_of
 from Rattle.chrono.specs.Dates use shift
 from RattleGenerated.Prelude use Option, Some, pos, ℤ, ◌+ℤ◌, ◌≡◌
+from Rattle.chrono.specs.Formats use Shows
+from Rattle.chrono.specs.Laws.Unique use date_bounds, writes_ymd
+from Rattle.chrono.specs.Parses use ymd_format, ymd_text
+from RattleGenerated.Prelude use List, None
 from RattleIntegers.Proofs.Integer use integers
+from std.Path use sym, ◌∙◌
 
 -- A date so many days later is that many days on: its day number is the sum.
 pub shift_is : (d n : ℕ) (k : ℤ) → shift d k ≡ Some n → pos n ≡ pos d +ℤ k
@@ -17,3 +22,11 @@ pub week_later : (d n : ℕ) → shift d (pos 7) ≡ Some n → weekday_of n ≡
 week_later d n is =
     let sum : n ≡ d + 7 = grind (integers, shift_is d n (pos 7) is) in
     grind (sum)
+
+-- `%Y-%m-%d` writes every date: the text of `format` with it is never an error.
+pub writes_every_date : (n : ℕ) (text : Option (List ℕ)) → Shows n ymd_format None None text
+    → (s : List ℕ) × (text ≡ Some s)
+writes_every_date n text shows =
+    let b = date_bounds n shows.0 shows.1 in
+    (ymd_text shows.0.year shows.0.month shows.0.day,
+     shows.2 ∙ writes_ymd shows.0 (omega b.2) (omega b.4))
